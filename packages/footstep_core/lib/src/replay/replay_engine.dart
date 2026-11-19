@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import '../detectors/os_step_detector.dart';
 import '../detectors/step_detector.dart';
 import '../detectors/step_timeline.dart';
 import '../events/policy_action.dart';
@@ -16,7 +17,12 @@ import 'replay_result.dart';
 
 /// 재생 설정(설계 5-4).
 class ReplayConfig {
-  const ReplayConfig({this.ttffMs = 0, this.accelBatchMs = 1000, this.stays = const StayParams()});
+  const ReplayConfig({
+    this.ttffMs = 0,
+    this.accelBatchMs = 1000,
+    this.stays = const StayParams(),
+    this.osGridMs,
+  });
 
   /// GPS를 켠 뒤 첫 위치가 나오기까지 걸린다고 가정하는 시간. 기록은 GPS가 계속 켜져 있던 값이라
   /// '켜자마자 위치가 나온다'고 가정하게 되는 약점을 0·5·10초로 바꿔 가며 줄인다.
@@ -27,6 +33,12 @@ class ReplayConfig {
 
   /// 재생이 끝난 뒤 남은 점으로 머문 곳을 묶는 설정(설계 5-6).
   final StayParams stays;
+
+  /// 폰 수면 체제 흉내(2026-11-20 수면 체제 설계 5장). 폰은 수면 체제에서 5초마다 깨어 걸음 센서 FIFO를 비우고 감지기
+  /// 시계를 넘긴다. 이 값을 주면 OS 걸음 읽기를 세션 시작부터 이 간격으로 센 격자 중 읽기 시각 이후 첫 격자 시각에 넘기고
+  /// (읽기의 이벤트 시각은 그대로), OS 센서판 감지기의 시계도 1초 가속도 묶음 대신 격자 시각에만 넘긴다.
+  /// null(기본)이면 이전과 같은 결과다.
+  final int? osGridMs;
 }
 
 /// 세션 기록으로 정책을 재생한다. 정책은 요청한 시각 이후의 정보만 받으므로 미래 정보를 쓸 수 없고,
@@ -43,6 +55,8 @@ ReplayResult replaySession(
   if (config.accelBatchMs <= 0) {
     throw ArgumentError('accelBatchMs는 양수여야 합니다: ${config.accelBatchMs}');
   }
+  final grid = config.osGridMs;
+  if (grid != null && grid <= 0) throw ArgumentError('osGridMs는 양수여야 합니다: $grid');
   config.stays.check();
   return _Replay(data, policy, detector, config).run();
 }
@@ -69,9 +83,16 @@ final class _AccelBatch extends _External {
 }
 
 final class _OsStep extends _External {
-  _OsStep(this.reading) : super(reading.tMs, 2);
+  /// [atMs]는 재생기가 이 읽기를 넘기는 시각이다. 보통 읽기 시각과 같고, 격자 옵션([ReplayConfig.osGridMs])이 있으면
+  /// 그다음 격자 시각이다. 읽기의 이벤트 시각([reading]의 tMs)은 바꾸지 않는다.
+  _OsStep(this.reading, int atMs) : super(atMs, 2);
 
   final OsStepReading reading;
+}
+
+/// 격자 옵션에서 OS 센서판 감지기의 시계를 넘기는 시각(폰 수면 체제의 5초 깨움). 같은 시각의 OS 읽기 뒤에 둔다.
+final class _GridTick extends _External {
+  _GridTick(int tMs) : super(tMs, 5);
 }
 
 final class _Activity extends _External {
@@ -141,7 +162,7 @@ class _Replay {
     if (start == null || end == null) {
       throw ArgumentError('세션에 기록이 없습니다: ${data.sessionId}');
     }
-    final timeline = _buildTimeline();
+    final timeline = _buildTimeline(start, end);
 
     _nowMs = start;
     _apply(policy.onStart(_ctx()));
@@ -187,6 +208,7 @@ class _Replay {
         detectorId: detector.id,
         detectorParams: detector.params,
         ttffMs: config.ttffMs,
+        osGridMs: config.osGridMs,
         startMs: start,
         endMs: end,
         fixRequests: _fixRequests,
@@ -202,13 +224,27 @@ class _Replay {
 
   PolicyContext _ctx() => PolicyContext(nowMs: _nowMs, lastFix: _lastFix);
 
-  List<_External> _buildTimeline() {
+  List<_External> _buildTimeline(int start, int end) {
+    final grid = config.osGridMs;
+    final ticks = <_External>[];
+    var accelAsClock = true;
+    if (grid != null && detector is OsStepDetector) {
+      // 격자 옵션에서 OS 센서판 감지기는 폰 수면 체제처럼 깰 때(격자 시각)만 시계가 간다. 1초 가속도 묶음을 시계로 쓰지
+      // 않는다 — 폰은 수면 체제에서 가속도를 켜지 않는다.
+      accelAsClock = false;
+      for (var t = start + grid; t <= end; t += grid) {
+        ticks.add(_GridTick(t));
+      }
+    }
     final items = <_External>[
       for (final fix in data.fixes) _GpsRow(fix),
-      for (final batch in accelBatches(data.accel, config.accelBatchMs)) _AccelBatch(batch),
-      for (final reading in data.osSteps) _OsStep(reading),
+      if (accelAsClock)
+        for (final batch in accelBatches(data.accel, config.accelBatchMs)) _AccelBatch(batch),
+      for (final reading in data.osSteps)
+        _OsStep(reading, grid == null ? reading.tMs : _nextGridMs(reading.tMs, start, grid)),
       for (final reading in data.activities) _Activity(reading),
       ..._batteryChanges(),
+      ...ticks,
     ];
     final order = List<int>.generate(items.length, (i) => i);
     order.sort((a, b) {
@@ -244,6 +280,8 @@ class _Replay {
         _deliver(ActivityUpdate(tMs: event.tMs, type: reading.type, confidence: reading.confidence));
       case _Battery(:final reading):
         _deliver(BatteryLevel(tMs: event.tMs, pct: reading.levelPct));
+      case _GridTick():
+        _deliverStep(detector.onAccel(event.tMs, const []));
     }
   }
 
@@ -396,4 +434,10 @@ class _Replay {
     }
     _scheduled.insert(i, event);
   }
+}
+
+/// [tMs] 이후(같으면 그 시각) 첫 격자 시각. 격자는 [startMs]부터 [gridMs] 간격이다.
+int _nextGridMs(int tMs, int startMs, int gridMs) {
+  final k = (tMs - startMs + gridMs - 1) ~/ gridMs;
+  return startMs + k * gridMs;
 }

@@ -51,6 +51,7 @@ class ReplaySummary {
     required this.gpsOnMs,
     this.stayParams = const {},
     this.stayCount = 0,
+    this.osGridMs,
   });
 
   final String sessionId;
@@ -75,6 +76,10 @@ class ReplaySummary {
   final Map<String, Object> stayParams;
   final int stayCount;
 
+  /// 재생기 격자 옵션(ReplayConfig.osGridMs). 줄 때만 summary.json에 `os_grid_ms`로 남긴다 — 옵션 없이 돈 결과 파일은
+  /// 이전과 같다.
+  final int? osGridMs;
+
   int get durationMs => endMs - startMs;
 
   int get totalFixes => fixSuccesses + continuousFixes;
@@ -88,6 +93,7 @@ class ReplaySummary {
         'detector_id': detectorId,
         'detector_params': detectorParams,
         'ttff_ms': ttffMs,
+        'os_grid_ms': ?osGridMs,
         'start_ms': startMs,
         'end_ms': endMs,
         'duration_s': durationMs / 1000,

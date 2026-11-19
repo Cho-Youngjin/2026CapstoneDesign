@@ -136,4 +136,34 @@ void main() {
       expect(code, 64, reason: '--detector-param $bad');
     }
   });
+
+  test('--os-grid-ms가 재생 설정과 summary.json에 들어가고, 옵션이 없으면 os_grid_ms가 없다', () async {
+    final plainDir = p.join(root.path, 'plain');
+    final gridDir = p.join(root.path, 'grid');
+    expect(
+        await runReplayCli(['--session', session.path, '--policy', 'fixed_1m', '--out', plainDir], out: out, err: err),
+        0,
+        reason: err.toString());
+    expect(
+        await runReplayCli(
+            ['--session', session.path, '--policy', 'fixed_1m', '--os-grid-ms', '5000', '--out', gridDir],
+            out: out, err: err),
+        0,
+        reason: err.toString());
+
+    Map<String, Object?> summaryOf(String dir) =>
+        jsonDecode(File(p.join(dir, 'summary.json')).readAsStringSync()) as Map<String, Object?>;
+    expect(summaryOf(plainDir).containsKey('os_grid_ms'), isFalse);
+    expect(summaryOf(gridDir)['os_grid_ms'], 5000);
+  });
+
+  test('--os-grid-ms가 양의 정수가 아니면 64를 돌려준다', () async {
+    for (final bad in ['0', '-5000', 'abc', '2.5']) {
+      final code = await runReplayCli([
+        '--session', session.path, '--policy', 'fixed_1m', '--os-grid-ms', bad, '--out', p.join(root.path, 'o'),
+      ], out: StringBuffer(), err: err);
+      expect(code, 64, reason: '--os-grid-ms $bad');
+    }
+    expect(err.toString(), contains('--os-grid-ms'));
+  });
 }

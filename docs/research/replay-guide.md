@@ -10,7 +10,7 @@ R1로 기록한 세션 폴더를 PC에서 재생해, 각 수집 방식이 '어�
 ```bash
 dart run footstep_core:replay --session <세션 폴더> --policy <정책 id> --out <결과 폴더> \
   [--param k=v ...] [--detector os|brajdic|adaptive] [--detector-param k=v ...] [--ttff 초] \
-  [--stay-param k=v ...]
+  [--stay-param k=v ...] [--os-grid-ms ms]
 ```
 
 예: `dart run footstep_core:replay --session ../../research/data/sessions/20261109-213324-groundTruth --policy time_speed --param e_m=25 --ttff 5 --out ../../research/results/replay/s1-time_speed-e25-ttff5`
@@ -49,6 +49,17 @@ dart run footstep_core:replay --session <세션 폴더> --policy <정책 id> --o
 | `still_gap_s` | 60 | 정지 구간 사이가 이 간격(초) 이내면 한 번의 정지로 이어 붙여 출발·도착을 잡는다(0이면 맞닿은 구간만). `use_still=false`면 무관 |
 
 예: `--stay-param use_still=false --stay-param min_stay_s=300`
+
+## 폰 수면 체제 흉내 (`--os-grid-ms`)
+
+배터리 실험의 수면 체제(설계 `docs/superpowers/specs/2026-11-20-cpu-sleep-recording-design.md`)에서 폰은 5초마다 깨어
+걸음 센서 FIFO를 비운다. 그래서 `step_budget[os]`는 걸음이 5초 격자로 도착하고 예산 측위가 평균 약 2.5초, 최대 5초 늦는다.
+`--os-grid-ms 5000`을 주면 재생도 같은 조건으로 돈다.
+
+- OS 걸음 읽기(`os_steps.csv`)를 세션 시작부터 센 5초 격자 중 읽기 시각 이후 첫 격자 시각에 넘긴다. 정책이 보는 걸음 시각은 그대로다.
+- 감지기가 `os`면 1초 가속도 묶음 대신 격자 시각에만 감지기 시계를 넘긴다(멈춘 뒤 정지로 바뀌는 때도 폰과 같다).
+- 가속도 감지기(`adaptive`·`brajdic`)는 결과가 바뀌지 않는다.
+- 옵션을 주면 `summary.json`에 `os_grid_ms`가 남는다. 주지 않으면 이전과 같은 결과다.
 
 ## 결과 파일
 
