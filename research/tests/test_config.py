@@ -43,6 +43,17 @@ def test_load_sessions_until(tmp_path):
         load_sessions(p)
 
 
+def test_load_sessions_gps_leak(tmp_path):
+    p = tmp_path / "s.yaml"
+    p.write_text("sessions:\n  - {id: a, use: battery, gps_leak: full}\n  - {id: b, use: battery}\n", encoding="utf-8")
+    a, b = load_sessions(p)
+    assert a["gps_leak"] == "full" and b["gps_leak"] is None
+    # 오타(true 등)는 조용히 통과하면 오염된 회차가 요약에 섞이므로 멈춘다
+    p.write_text("sessions:\n  - {id: a, use: battery, gps_leak: true}\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_sessions(p)
+
+
 def test_repo_config_files_load():
     exp = load_experiment(RESEARCH / "experiments.yaml")
     assert exp.sessions_file == RESEARCH / "sessions.yaml"

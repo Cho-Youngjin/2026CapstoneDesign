@@ -5,6 +5,9 @@
 #   eval    — 평가용. 파라미터를 정할 때 보지 않는다
 #   battery — 배터리 실험(정책 실행 모드) 한 회. 방식은 meta.json의 policy로 정해진다
 # course: 코스 요약(도보·실내 체류·버스·지하철), carry: 주된 휴대 위치(손·주머니·가방, 섞었으면 mixed)
+# gps_leak: 배터리 회차인데 시스템 GPS가 정책과 상관없이 켜져 있었다(앱이 앞서 연 위치 요청이 해제되지 않고 남아
+#   기록 서비스가 켜지면 1초 고정밀 GPS로 되살아났다 — 2026-11-19 batterystats·dumpsys location으로 확인).
+#   full = 기록 내내, partial = 일부 구간. 정책 비교에 쓰지 않는다
 sessions:
   - id: 20261109-213324-groundTruth
     use: pilot
@@ -43,22 +46,49 @@ sessions:
     course: 통학 이동 약 46분 (B fixed_30s)
     carry: bag
     until: '2026-11-17T21:44:30+09:00'
+    gps_leak: full
     note: 도착(측위로 21:44) 뒤 약 12분 늦게 [기록 종료]. 측위 요청 116회 중 54회 실패
   - id: 20261118-101026-policy
     use: battery
     course: 통학 이동 약 38분 (C activity_gated)
     carry: bag
     until: '2026-11-18T10:48:30+09:00'
+    gps_leak: full   # 연속 측위를 수 ms 안에 켰다 끈 일이 11번 — 이 회차가 새는 요청을 만든 것으로 보인다
     note: 측위로 10:48 도착
   - id: 20261118-160119-policy
     use: battery
     course: 통학 이동 약 16분 + 회의 체류 약 42분 (D step_budget[os] e_m=50)
     carry: bag
     until: '2026-11-18T16:17:30+09:00'
+    gps_leak: full   # 회의 체류 42분 동안도 GPS가 켜져 있었다
     note: 급한 회의로 이동 중 멈춰 체류 뒤 종료. 이동 구간이 16분이라 전하량 계단 오차가 크다(체류 소모는 따로 잰다). 이어서 20261118-170309로 남은 길을 쟀다
   - id: 20261118-170309-policy
     use: battery
     course: 통학 이동 약 35분 (D step_budget[os] e_m=50)
     carry: bag
     until: '2026-11-18T17:38:30+09:00'
+    gps_leak: full
     note: 회의 뒤 남은 길. 끝에 충전기 연결(그 행은 자동으로 뺀다)
+  - id: 20261118-183430-groundTruth
+    use: pilot
+    course: 손에 든 걸음 pilot — 평지 도보 약 11분, 걸음 세기 4회 (S23)
+    carry: hand
+    note: 순서대로 1·2회 손 흔들며, 3회 앞에 들고(180걸음), 4회 주머니. 휴대 위치 칩은 누르지 않아 모두 hand로 남았다(구간 순서로 구분)
+  - id: 20261118-184932-policy
+    use: battery
+    course: 집, 화면 꺼짐, 1시간 (E hourly — 앱 고정 소모 기준)
+    carry: hand
+    gps_leak: partial   # 집(와이파이·정지)이라 위치 서비스가 새는 요청을 대부분 눌렀지만 약 3분씩 세 번 GPS가 켜졌다
+  - id: 20261119-141433-policy
+    use: battery
+    course: 통학 이동 약 38분 (B fixed_30s)
+    carry: bag
+    until: '2026-11-19T14:53:00+09:00'
+    gps_leak: full
+    note: 측위로 14:53 건물 도착, 약 4분 뒤 [기록 종료]. 측위 요청 85회 중 37회 실패
+  - id: 20261119-205828-policy
+    use: battery
+    course: 통학 이동 약 46분 (A continuous_10m)
+    carry: bag
+    until: '2026-11-19T21:45:00+09:00'
+    note: 측위로 21:45 도착, 약 4분 뒤 [기록 종료]. 첫 측위가 시작 3분 뒤(21:01)

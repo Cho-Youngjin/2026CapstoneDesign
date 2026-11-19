@@ -12,6 +12,8 @@ import yaml
 from .replay import RunSpec
 
 USES = {"pilot", "eval", "battery"}
+# 배터리 회차인데 시스템 GPS가 정책과 상관없이 켜져 있던 정도(sessions.yaml 머리말 참고). 이런 회차는 정책 비교에서 뺀다.
+GPS_LEAK = {None, "full", "partial"}
 
 
 def load_sessions(path: Path) -> list[dict]:
@@ -21,9 +23,11 @@ def load_sessions(path: Path) -> list[dict]:
     for s in data.get("sessions") or []:
         if s.get("use") not in USES:
             raise ValueError(f"세션 {s.get('id')}: use는 {sorted(USES)} 중 하나여야 합니다")
+        if s.get("gps_leak") not in GPS_LEAK:
+            raise ValueError(f"세션 {s.get('id')}: gps_leak은 full·partial 중 하나이거나 비워야 합니다")
         out.append({"id": str(s["id"]), "use": s["use"], "course": s.get("course"), "carry": s.get("carry"),
                     "note": s.get("note"), "until_ms": _until_ms(s),
-                    "still_until_ms": _until_ms(s, "still_until")})
+                    "still_until_ms": _until_ms(s, "still_until"), "gps_leak": s.get("gps_leak")})
     ids = [s["id"] for s in out]
     if len(ids) != len(set(ids)):
         raise ValueError("sessions.yaml에 같은 id가 두 번 있습니다")
