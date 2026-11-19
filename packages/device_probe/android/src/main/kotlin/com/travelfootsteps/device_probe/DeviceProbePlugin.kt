@@ -5,23 +5,38 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.Build
+import android.os.PowerManager
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
-/** 배터리 전하량·전류와 기기 정보를 읽는다. 엔진마다 붙으므로 포그라운드 서비스 isolate에서도 동작한다. */
+/**
+ * 배터리 전하량·전류와 기기 정보를 읽고(채널 device_probe), 수면 체제 기록의 정확 알람·wakelock·걸음 센서를 다룬다
+ * (채널 device_probe/wake). 엔진마다 붙으므로 포그라운드 서비스 isolate에서도 동작한다.
+ */
 class DeviceProbePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private lateinit var channel: MethodChannel
+    private lateinit var wakeChannel: MethodChannel
     private lateinit var context: Context
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         context = binding.applicationContext
         channel = MethodChannel(binding.binaryMessenger, "device_probe")
         channel.setMethodCallHandler(this)
+        wakeChannel = MethodChannel(binding.binaryMessenger, "device_probe/wake")
+        wakeChannel.setMethodCallHandler { call, result -> onWakeCall(call, result) }
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel.setMethodCallHandler(null)
+        wakeChannel.setMethodCallHandler(null)
+        if (WakeHub.isTarget(wakeChannel)) {
+            // 알람을 받던 서비스 엔진이 정리 없이 사라졌다. 알람·걸음 센서·wakelock이 남아 새지 않게 거둔다.
+            WakeHub.unregister(wakeChannel)
+            WakeAlarms.disarm(context)
+            StepSensors.stop()
+            WakeHolds.releaseAll()
+        }
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -31,6 +46,74 @@ class DeviceProbePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             else -> result.notImplemented()
         }
     }
+
+    private fun onWakeCall(call: MethodCall, result: MethodChannel.Result) {
+        try {
+            when (call.method) {
+                "capabilities" -> result.success(capabilities())
+                "register" -> {
+                    WakeHub.register(wakeChannel)
+                    result.success(null)
+                }
+                "unregister" -> {
+                    WakeHub.unregister(wakeChannel)
+                    result.success(null)
+                }
+                "arm" -> {
+                    WakeAlarms.arm(context, call.longArg("atEpochMs"))
+                    result.success(null)
+                }
+                "disarm" -> {
+                    WakeAlarms.disarm(context)
+                    result.success(null)
+                }
+                "acquire" -> {
+                    WakeHolds.acquire(context, call.stringArg("tag"), call.longArg("timeoutMs"))
+                    result.success(null)
+                }
+                "release" -> {
+                    WakeHolds.release(call.stringArg("tag"))
+                    result.success(null)
+                }
+                "releaseAll" -> {
+                    WakeHolds.releaseAll()
+                    result.success(null)
+                }
+                "startSteps" -> result.success(
+                    StepSensors.start(
+                        context,
+                        call.argument<Boolean>("counter") == true,
+                        call.argument<Boolean>("detector") == true,
+                    ),
+                )
+                "stopSteps" -> {
+                    StepSensors.stop()
+                    result.success(null)
+                }
+                "drainSteps" -> StepSensors.flush { timedOut ->
+                    result.success(mapOf("flushTimedOut" to timedOut, "steps" to StepSensors.drain()))
+                }
+                else -> result.notImplemented()
+            }
+        } catch (e: Exception) {
+            // 정확 알람을 걸 수 없으면 SecurityException이 온다. Dart가 오류로 받아 대응한다(설계 6장).
+            result.error(e.javaClass.simpleName, e.message, null)
+        }
+    }
+
+    private fun capabilities(): Map<String, Any?> {
+        val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        return mapOf<String, Any?>(
+            "canScheduleExactAlarms" to WakeAlarms.canScheduleExact(context),
+            "ignoringBatteryOptimizations" to power.isIgnoringBatteryOptimizations(context.packageName),
+        ) + StepSensors.describe(context)
+    }
+
+    private fun MethodCall.longArg(name: String): Long =
+        (argument<Number>(name) ?: throw IllegalArgumentException("$name 인자가 없다")).toLong()
+
+    private fun MethodCall.stringArg(name: String): String =
+        argument<String>(name) ?: throw IllegalArgumentException("$name 인자가 없다")
 
     private fun readBattery(): Map<String, Any?> {
         val manager = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
