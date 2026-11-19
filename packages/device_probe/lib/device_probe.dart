@@ -1,5 +1,7 @@
 import 'package:flutter/services.dart';
 
+export 'src/wake_channel.dart';
+
 /// 배터리 한 번 읽은 값. 기기가 지원하지 않는 값은 null이다(설계 문서 10장 위험 2).
 class BatteryReading {
   const BatteryReading({

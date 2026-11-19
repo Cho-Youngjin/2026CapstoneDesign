@@ -1,5 +1,5 @@
 name: device_probe
-description: 배터리 전하량·기기 정보를 읽는 앱 전용 Android 플러그인. 기록 서비스 isolate에서도 동작한다.
+description: 배터리 전하량·기기 정보를 읽고, 수면 체제 기록(정확 알람·짧은 wakelock·걸음 센서 FIFO)을 다루는 앱 전용 Android 플러그인. 기록 서비스 isolate에서도 동작한다.
 version: 0.1.0
 publish_to: none
 
