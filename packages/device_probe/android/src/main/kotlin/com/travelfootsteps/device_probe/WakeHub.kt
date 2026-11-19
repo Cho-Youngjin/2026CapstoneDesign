@@ -22,7 +22,12 @@ object WakeHub {
     }
 
     fun unregister(channel: MethodChannel) {
-        if (target === channel) target = null
+        if (target !== channel) return
+        target = null
+        // 엔진이 onWake 응답 전에 사라지면 Flutter는 그 응답 콜백을 부르지 않는다. pending이 남으면 다음 기록에서
+        // 0이 되지 못해 깰 때마다 footstep:wake가 10초 타임아웃까지 잡힌다. 받을 곳이 없어졌으니 세기를 0으로 되돌리고 놓는다.
+        pending = 0
+        WakeHolds.release(WAKE_TAG)
     }
 
     fun isTarget(channel: MethodChannel): Boolean = target === channel
