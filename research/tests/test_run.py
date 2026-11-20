@@ -351,6 +351,56 @@ def test_energy_run_without_actions_is_skipped_visibly_and_keeps_its_battery_row
     assert t["energy_summary"]["status"] == "no_runs"
 
 
+def test_replay_without_actions_keeps_an_estimate_row_with_no_features(experiment):
+    """특징값을 못 센 재생도 energy_estimates에 행이 남아 reason = no_features로 보인다(skipped.csv의 줄과 짝)."""
+    exp = _with_energy(experiment, "awake")
+    t = run_experiment(exp, FakeCli(), client=None)          # FakeCli는 actions.csv를 쓰지 않는다
+    est = t["energy_estimates"]
+    assert est["run"].tolist() == ["fixed_1m"] and est["session"].tolist() == ["p1"]
+    assert est["reason"].tolist() == ["no_features"] and est["est_mah_per_h"].isna().all()
+    assert est["requests_per_h"].isna().all()
+    skipped = t["skipped"]
+    assert skipped[skipped["what"] == "fixed_1m / energy"]["reason"].str.contains("actions.csv 없음").all()
+    assert t["energy_policy"].set_index("run").loc["fixed_1m", "interval_reason"] == "no_features"
+
+
+def test_replay_feature_error_keeps_an_estimate_row_too(experiment, monkeypatch):
+    import analysis.run as run_mod
+    exp = _with_energy(experiment, "awake")
+
+    def boom(*args, **kwargs):
+        raise ValueError("깨진 actions.csv")
+
+    monkeypatch.setattr(run_mod, "replay_features", boom)
+    t = run_experiment(exp, EnergyCli(), client=None)
+    assert t["energy_estimates"]["reason"].tolist() == ["no_features"]
+    assert t["skipped"]["reason"].str.contains("ValueError: 깨진 actions.csv").any()
+    assert t["path_metrics"]["method"].tolist() == ["local_straight"]       # 경로 지표는 그대로 낸다
+
+
+class PilotOnlyEnergyCli(EnergyCli):
+    """평가용 세션 e1의 재생에서는 actions.csv가 없다(특징값을 못 센다). 예비용 p1은 센다."""
+
+    def replay(self, session_dir, spec, out, force=False):
+        super().replay(session_dir, spec, out, force)
+        if session_dir.name == "e1":
+            (out / "actions.csv").unlink()
+        return out
+
+
+def test_missing_eval_features_do_not_switch_the_energy_scope_to_pilot(experiment):
+    """평가용 재생이 전부 특징값을 못 셌는데 행이 사라지면 policy_table이 예비용 자료로 조용히 바뀐다(그림은 평가용 오차)."""
+    make_session(experiment.data_dir, "e1", gps=[gps_row(T0 + k * 1000, k, 0) for k in range(101)])
+    experiment = _rewrite_sessions(experiment, "sessions:\n  - {id: p1, use: pilot}\n  - {id: b1, use: battery}\n"
+                                               "  - {id: e1, use: eval}\n")
+    exp = _with_energy(experiment, "awake")
+    t = run_experiment(exp, PilotOnlyEnergyCli(), client=None)
+    est = t["energy_estimates"].set_index("session")
+    assert est.loc["e1", "reason"] == "no_features" and est.loc["p1", "reason"] != "no_features"
+    pol = t["energy_policy"].set_index("run")
+    assert pol.loc["fixed_1m", "scope"] == "eval" and pol.loc["fixed_1m", "interval_reason"] == "no_features"
+
+
 def test_force_deletes_old_cache_even_when_new_response_is_all_fallback(experiment):
     experiment.reconstruct["methods"] = [{"name": "osrm_match_radius", "method": "osrm_match_radius", "hmm": None}]
     cache = experiment.results_dir / "recon" / "p1" / "fixed_1m-os-ttff0" / "osrm_match_radius.json"

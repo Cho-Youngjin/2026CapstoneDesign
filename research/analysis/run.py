@@ -183,17 +183,20 @@ def run_experiment(exp: Experiment, cli: DartCli, client: ReconstructClient | No
             stay_rows.append(stay_row)
             if exp.energy is not None:
                 # 경로 지표와 따로 잡는다: 특징값을 못 세도(예전 결과 폴더에 actions.csv가 없음) 경로 지표는 낸다.
+                # 못 센 재생도 특징값 없이 행은 남긴다 — 그래야 energy_estimates에 reason = no_features로 보이고, 평가용
+                # 재생이 전부 못 센 경우에도 policy_table의 범위가 예비용으로 조용히 바뀌지 않는다(폰 쪽과 같은 규칙).
                 try:
                     feats = replay_features(out, summary, spec.policy, spec.detector)
                     if feats is None:
                         skipped.append({"session": s["id"], "what": f"{spec.label} / energy",
                                         "reason": "actions.csv 없음"})
-                    else:
-                        energy_replay.append({**{k: run_info[k] for k in ("session", "use", "run", "policy",
-                                                                          "detector", "params", "ttff")}, **feats})
+                        feats = {}
                 except SESSION_ERRORS as e:
                     skipped.append({"session": s["id"], "what": f"{spec.label} / energy",
                                     "reason": f"{type(e).__name__}: {e}"})
+                    feats = {}
+                energy_replay.append({**{k: run_info[k] for k in ("session", "use", "run", "policy", "detector",
+                                                                  "params", "ttff")}, **feats})
             for m in methods:
                 cache = exp.results_dir / "recon" / s["id"] / spec.key / _cache_name(m)
                 what = f"{spec.label} / {m['name']}"
