@@ -39,7 +39,8 @@ def budget_calibration(fixes: pd.DataFrame, e_m: float) -> dict:
             continue
         if (b["t_ms"] - a["t_ms"]) / 1000 > CAL_MAX_GAP_S:
             continue
-        if a["accuracy_m"] > CAL_MAX_ACCURACY_M or b["accuracy_m"] > CAL_MAX_ACCURACY_M:
+        # '> 한도'로 거르면 NaN(오차를 모름)은 비교가 거짓이라 통과해 비율이 NaN이 된다 — '≤ 한도'가 아니면 뺀다.
+        if not (a["accuracy_m"] <= CAL_MAX_ACCURACY_M and b["accuracy_m"] <= CAL_MAX_ACCURACY_M):
             continue
         moved = distance_m(float(a["lat"]), float(a["lng"]), float(b["lat"]), float(b["lng"]))
         ratios.append((float(a["accuracy_m"]) + moved) / e_m)
@@ -62,6 +63,20 @@ def stride_row(fixes: pd.DataFrame, summary: dict, params: dict) -> dict:
             "fixes": summary.get("total_fixes"), **budget_calibration(fixes, e_m)}
 
 
+def posthoc_note() -> str:
+    """stride_choice에 남기는 밝힘(설계 6장). 쌍 조건은 계획 때 모든 세션의 첫 출력을 본 뒤 정했다."""
+    return (f"예산 맞춤 쌍 조건({CAL_MIN_STEPS}걸음 · {CAL_MAX_GAP_S}초 · 오차 {CAL_MAX_ACCURACY_M:g}m)은 계획 단계에서 "
+            "모든 세션의 출력을 본 뒤 걸음 예산과 상관없는 쌍(멈춤 확인, 큰 오차)을 빼려고 정했다 — 평가 지표 정의를 "
+            "전체 자료를 보고 다듬은 것이다(설계 6장). 분위수는 pilot 행만 보는 규칙(choose_quantile)이 고른다.")
+
+
+def _difference_text(diff: float) -> str:
+    """학습판 − 고정판 초과율을 말로: 양수는 높다, 음수는 낮다(부호를 글자 앞에 두지 않는다)."""
+    if round(diff, 3) == 0:
+        return "고정판과 같다"
+    return f"고정판보다 {abs(diff):.3f} {'높다' if diff > 0 else '낮다'}"
+
+
 def _pooled_exceed(rows: pd.DataFrame, run: str) -> tuple[float | None, int]:
     g = rows[(rows["run"] == run) & (rows["pairs"] > 0)]
     pairs = int(g["pairs"].sum())
@@ -74,18 +89,23 @@ def choose_quantile(rows: pd.DataFrame, fixed_run: str, learn_run: str, fallback
                     max_extra_exceed: float = 0.05) -> dict:
     """설계 5장의 미리 정한 규칙(pilot 세션만 본다): 학습판(learn_run, 분위수 0.75)의 보행 예산 초과율(pilot 세션의
     쌍을 모두 모은 비율)이 고정 보폭판(fixed_run)보다 max_extra_exceed 넘게 높으면 더 큰 분위수판(fallback_run)을
-    고른다. 아니면 learn_run이다. 쌍이 없어 견줄 수 없으면 learn_run을 그대로 쓰고 그렇게 적는다."""
+    고른다. 아니면 learn_run이다. 쌍이 없어 견줄 수 없으면 learn_run을 그대로 쓰고 그렇게 적는다 — decided_by가
+    "rule"이면 규칙이 견주어 고른 것, "no_comparison"이면 견주지 못해 기본값을 둔 것이다(결과를 읽는 쪽이 구별한다)."""
     pilot = rows[rows["use"] == "pilot"] if len(rows) else rows
     fixed, n_fixed = _pooled_exceed(pilot, fixed_run) if len(pilot) else (None, 0)
     learn, n_learn = _pooled_exceed(pilot, learn_run) if len(pilot) else (None, 0)
     if fixed is None or learn is None:
+        decided_by = "no_comparison"
         chosen, why = learn_run, "pilot 보행 예산 측위 쌍이 없어 견주지 못했다 — 기본 학습판"
     elif learn - fixed > max_extra_exceed:
-        chosen, why = fallback_run, f"학습판 초과율이 고정판보다 {learn - fixed:.3f} 높다(> {max_extra_exceed})"
+        decided_by = "rule"
+        chosen, why = fallback_run, f"학습판 초과율이 {_difference_text(learn - fixed)}(> {max_extra_exceed})"
     else:
-        chosen, why = learn_run, f"학습판 초과율이 고정판보다 {learn - fixed:.3f} 높다(≤ {max_extra_exceed})"
-    return {"chosen_run": chosen, "reason": why, "fixed_run": fixed_run, "learn_run": learn_run,
-            "fallback_run": fallback_run, "max_extra_exceed": max_extra_exceed,
+        decided_by = "rule"
+        chosen, why = learn_run, f"학습판 초과율이 {_difference_text(learn - fixed)}(≤ {max_extra_exceed})"
+    return {"chosen_run": chosen, "decided_by": decided_by, "reason": why, "fixed_run": fixed_run,
+            "learn_run": learn_run, "fallback_run": fallback_run, "max_extra_exceed": max_extra_exceed,
             "pilot_exceed_fixed": fixed, "pilot_exceed_learn": learn, "pilot_pairs_fixed": n_fixed,
             "pilot_pairs_learn": n_learn,
-            "pilot_sessions": sorted(str(s) for s in pilot["session"].unique()) if len(pilot) else []}
+            "pilot_sessions": sorted(str(s) for s in pilot["session"].unique()) if len(pilot) else [],
+            "note": posthoc_note()}

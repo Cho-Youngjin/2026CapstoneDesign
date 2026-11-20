@@ -37,6 +37,40 @@ def test_budget_calibration_uses_walking_budget_pairs_only():
                                                     "exceed_rate": None}
 
 
+_A = dict(sec=0, north=0, acc=5, steps=0, state="walking", kind="single")
+_B = dict(sec=40, north=45, acc=5, steps=60, state="walking", kind="single")
+
+
+def _pair(a=None, b=None):
+    """기준 쌍(40초·45m·60걸음, 둘 다 단발·보행·오차 5m)에서 한 가지씩만 바꾼 두 측위."""
+    cols = ("sec", "north", "acc", "steps", "state", "kind")
+    return _fixes([tuple({**_A, **(a or {})}[c] for c in cols), tuple({**_B, **(b or {})}[c] for c in cols)])
+
+
+@pytest.mark.parametrize("a, b", [
+    ({}, {"sec": 130}),                        # 130초 사이: 120초를 넘는다(걸음 예산과 상관없는 쌍)
+    ({"kind": "continuous"}, {}),              # 앞 측위가 연속 측위
+    ({}, {"kind": "continuous"}),
+    ({"state": "still"}, {}),                  # 앞 측위가 멈춤 상태
+    ({}, {"state": "still"}),
+    ({}, {"steps": 19}),                       # 19걸음: 걸음 예산으로 잰 측위가 아니다
+    ({}, {"steps": float("nan")}),
+    ({"acc": 20.5}, {}),                       # 오차 20m 초과
+    ({}, {"acc": 20.5}),
+    ({"acc": float("nan")}, {}),               # 오차를 모르면(NaN) 비교가 거짓이라 걸러지지 않던 자리
+    ({}, {"acc": float("nan")}),
+])
+def test_budget_calibration_each_condition_alone_drops_the_pair(a, b):
+    assert budget_calibration(_pair(), 50.0)["pairs"] == 1            # 기준 쌍은 센다
+    assert budget_calibration(_pair(a, b), 50.0)["pairs"] == 0
+
+
+def test_budget_calibration_keeps_pairs_at_the_limits():
+    # 120초 · 20걸음 · 오차 20m는 포함한다(경계 위)
+    c = budget_calibration(_pair({"acc": 20.0}, {"sec": 120, "steps": 20, "acc": 20.0}), 50.0)
+    assert c["pairs"] == 1 and c["ratio_median"] == pytest.approx((20 + 45) / 50)
+
+
 def test_stride_row_reads_learned_stride_from_policy_stats():
     f = _fixes([(0, 0, 5, 0, "walking", "single"), (40, 40, 5, 60, "walking", "single")])
     learn = stride_row(f, {"total_fixes": 2, "policy_stats": {"stride_learned_m": 0.68, "stride_samples": 9}},
@@ -67,3 +101,31 @@ def test_choose_quantile_follows_the_pilot_rule_only():
     none = choose_quantile(pd.DataFrame(columns=["session", "use", "run", "pairs", "exceed_rate"]),
                            "fixed", "learn", "learn q9")
     assert none["chosen_run"] == "learn" and "견주지 못했다" in none["reason"]
+
+
+def test_choose_quantile_says_whether_the_rule_or_the_default_decided():
+    assert choose_quantile(_rows(0.20, 0.24), "fixed", "learn", "learn q9")["decided_by"] == "rule"
+    assert choose_quantile(_rows(0.20, 0.30), "fixed", "learn", "learn q9")["decided_by"] == "rule"
+    empty = pd.DataFrame(columns=["session", "use", "run", "pairs", "exceed_rate"])
+    assert choose_quantile(empty, "fixed", "learn", "learn q9")["decided_by"] == "no_comparison"
+    # 고정판이나 학습판 쪽만 쌍이 없어도 견주지 못한 것이다(쌍 0개인 행은 세지 않는다)
+    no_fixed = _rows(0.20, 0.30)
+    no_fixed.loc[no_fixed["run"] == "fixed", "pairs"] = 0
+    out = choose_quantile(no_fixed, "fixed", "learn", "learn q9")
+    assert out["decided_by"] == "no_comparison" and out["chosen_run"] == "learn"
+    # 이름이 맞지 않아 행이 없는 경우도 같다(config가 먼저 막지만 표만 보고도 드러난다)
+    assert choose_quantile(_rows(0.20, 0.30), "no such run", "learn", "learn q9")["decided_by"] == "no_comparison"
+
+
+def test_choose_quantile_reason_reads_right_when_learning_is_lower():
+    lower = choose_quantile(_rows(0.24, 0.20), "fixed", "learn", "learn q9")
+    assert lower["chosen_run"] == "learn"
+    assert "0.040 낮다" in lower["reason"] and "높다" not in lower["reason"] and "-0.0" not in lower["reason"]
+    assert "0.040 높다" in choose_quantile(_rows(0.20, 0.24), "fixed", "learn", "learn q9")["reason"]
+    assert "같다" in choose_quantile(_rows(0.20, 0.20), "fixed", "learn", "learn q9")["reason"]
+
+
+def test_choose_quantile_carries_the_post_hoc_disclosure():
+    note = choose_quantile(_rows(0.20, 0.24), "fixed", "learn", "learn q9")["note"]
+    # 쌍 조건의 숫자와 '모든 세션을 본 뒤에 정했다'는 사실이 결과 파일 안에 남는다(설계 6장)
+    assert "20걸음" in note and "120초" in note and "20m" in note and "모든 세션" in note and "본 뒤" in note
