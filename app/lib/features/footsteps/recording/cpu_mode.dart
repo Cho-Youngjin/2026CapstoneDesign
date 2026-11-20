@@ -1,4 +1,4 @@
-import 'package:device_probe/device_probe.dart' show WakeCapabilities;
+import 'package:device_probe/device_probe.dart' show WakeApi, WakeCapabilities;
 
 import 'policy_choice.dart';
 import 'recording_config.dart';
@@ -34,3 +34,76 @@ List<String> sleepStartProblems(WakeCapabilities caps, {required bool needsSteps
       if (!caps.ignoringBatteryOptimizations) '배터리 최적화 제외가 아님(설정 → 앱 → 배터리 → 제한 없음)',
       if (needsSteps && (caps.stepCounter == null || caps.stepDetector == null)) '걸음 센서(누적·감지)가 없음',
     ];
+
+/// meta.json의 cpu 블록(2026-11-20 수면 체제 설계 7장). 분석이 깨움·수면 회차를 섞지 않게 남긴다. 키는 설계대로
+/// snake_case다. 이 블록이 없는 예전 세션은 깨움 체제로 읽는다(SessionMeta.cpuMode).
+class SessionCpu {
+  const SessionCpu({
+    required this.mode,
+    this.heartbeatMs,
+    this.batteryIntervalMs,
+    this.exactAlarm,
+    this.batteryOptExempt,
+    this.stepSource,
+  });
+
+  factory SessionCpu.fromJson(Map<String, Object?> json) => SessionCpu(
+        mode: CpuMode.values.byName(json['mode'] as String? ?? CpuMode.awake.name),
+        heartbeatMs: (json['heartbeat_ms'] as num?)?.toInt(),
+        batteryIntervalMs: (json['battery_interval_ms'] as num?)?.toInt(),
+        exactAlarm: json['exact_alarm'] as bool?,
+        batteryOptExempt: json['battery_opt_exempt'] as bool?,
+        stepSource: json['step_source'] as String?,
+      );
+
+  final CpuMode mode;
+
+  /// 깨움: 서비스 repeat 주기. 수면: 걸음 확인 간격(걸음을 쓰지 않으면 null).
+  final int? heartbeatMs;
+  final int? batteryIntervalMs;
+
+  /// 수면 체제를 시작할 때 읽은 정확 알람 가능 여부와 배터리 최적화 제외 여부. 깨움 체제와 읽지 못한 때는 null이다.
+  final bool? exactAlarm;
+  final bool? batteryOptExempt;
+
+  /// OS 걸음을 어디서 받는가: 'pedometer'(깨움), 'sensor'(수면, 네이티브 걸음 센서 FIFO), 걸음을 쓰지 않으면 null.
+  final String? stepSource;
+
+  Map<String, Object?> toJson() => {
+        'mode': mode.name,
+        'heartbeat_ms': heartbeatMs,
+        'battery_interval_ms': batteryIntervalMs,
+        'exact_alarm': exactAlarm,
+        'battery_opt_exempt': batteryOptExempt,
+        'step_source': stepSource,
+      };
+}
+
+/// [config]의 cpu 블록을 만든다. 수면 체제면 네이티브에서 정확 알람·배터리 최적화 제외 상태를 읽는다(읽지 못하면 비워
+/// 둔다 — 기록 시작을 막는 것은 openSessionRecorder의 시작 전 점검이다).
+Future<SessionCpu> sessionCpuFor(RecordingConfig config, WakeApi wake) async {
+  final choice = config.policy;
+  final osSteps = config.mode == RecordingMode.policy && choice != null && PolicySensorNeeds.of(choice).osSteps;
+  if (cpuModeOf(config) == CpuMode.awake) {
+    return SessionCpu(
+      mode: CpuMode.awake,
+      heartbeatMs: recordingRepeatMs,
+      batteryIntervalMs: recordingBatteryIntervalMs,
+      stepSource: config.mode == RecordingMode.groundTruth || osSteps ? 'pedometer' : null,
+    );
+  }
+  WakeCapabilities? caps;
+  try {
+    caps = await wake.capabilities();
+  } catch (_) {
+    // 부가 정보다. 읽지 못해도 기록은 시작 전 점검이 판단한다.
+  }
+  return SessionCpu(
+    mode: CpuMode.sleep,
+    heartbeatMs: osSteps ? sleepHeartbeatMs : null,
+    batteryIntervalMs: recordingBatteryIntervalMs,
+    exactAlarm: caps?.canScheduleExactAlarms,
+    batteryOptExempt: caps?.ignoringBatteryOptimizations,
+    stepSource: osSteps ? 'sensor' : null,
+  );
+}

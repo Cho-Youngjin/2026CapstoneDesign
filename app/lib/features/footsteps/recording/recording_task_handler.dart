@@ -7,6 +7,7 @@ import 'package:device_probe/device_probe.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:path/path.dart' as p;
 
+import 'cpu_mode.dart';
 import 'mark.dart';
 import 'recording_config.dart';
 import 'recording_messages.dart';
@@ -129,6 +130,8 @@ class RecordingTaskHandler extends TaskHandler {
       carryInitial: config.carryInitial ?? CarryPosition.hand,
       note: config.note,
       policy: config.policy,
+      // 기록 체제(2026-11-20 수면 체제 설계 7장). 분석이 깨움·수면 회차를 섞지 않게 남긴다.
+      cpu: await sessionCpuFor(config, const WakeChannel()),
     );
   }
 

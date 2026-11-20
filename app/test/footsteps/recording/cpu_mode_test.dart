@@ -3,7 +3,10 @@ import 'package:app/features/footsteps/recording/policy_choice.dart';
 import 'package:app/features/footsteps/recording/recording_config.dart';
 import 'package:app/features/footsteps/recording/recording_mode.dart';
 import 'package:device_probe/device_probe.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'sleep/fake_wake_api.dart';
 
 RecordingConfig policy(String id, String detector) => RecordingConfig(
       mode: RecordingMode.policy,
@@ -47,4 +50,55 @@ void main() {
     expect(sleepStartProblems(counterOnly, needsSteps: true).single, contains('걸음 센서'));
     expect(sleepStartProblems(counterOnly, needsSteps: false), isEmpty);
   });
+
+  group('sessionCpuFor(meta.json의 cpu 블록)', () {
+    test('깨움 체제: repeat 5초·배터리 30초, 정확 알람·배터리 최적화는 비우고, OS 걸음을 쓰면 pedometer다', () async {
+      final wake = FakeWakeApi();
+      final truth = await sessionCpuFor(
+          const RecordingConfig(mode: RecordingMode.groundTruth, sessionDir: '/s', carryInitial: 'hand'), wake);
+      expect(truth.toJson(), {
+        'mode': 'awake',
+        'heartbeat_ms': 5000,
+        'battery_interval_ms': 30000,
+        'exact_alarm': null,
+        'battery_opt_exempt': null,
+        'step_source': 'pedometer',
+      });
+      expect((await sessionCpuFor(policy('step_budget', 'adaptive'), wake)).toJson()['step_source'], isNull);
+      expect(wake.log, isEmpty); // 깨움 체제는 네이티브를 묻지 않는다
+    });
+
+    test('수면 체제: 시작할 때의 정확 알람·배터리 최적화 상태를 남기고, 걸음을 쓰면 걸음 확인 5초·sensor다', () async {
+      final wake = FakeWakeApi();
+      expect((await sessionCpuFor(policy('step_budget', 'os'), wake)).toJson(), {
+        'mode': 'sleep',
+        'heartbeat_ms': 5000,
+        'battery_interval_ms': 30000,
+        'exact_alarm': true,
+        'battery_opt_exempt': true,
+        'step_source': 'sensor',
+      });
+      expect((await sessionCpuFor(policy('hourly', 'os'), wake)).toJson(), {
+        'mode': 'sleep',
+        'heartbeat_ms': null,
+        'battery_interval_ms': 30000,
+        'exact_alarm': true,
+        'battery_opt_exempt': true,
+        'step_source': null,
+      });
+    });
+
+    test('네이티브를 읽지 못해도 cpu 블록은 만든다(정확 알람·배터리 최적화만 비운다)', () async {
+      final cpu = await sessionCpuFor(policy('hourly', 'os'), _ThrowingWake());
+      expect(cpu.mode, CpuMode.sleep);
+      expect(cpu.exactAlarm, isNull);
+      expect(cpu.batteryOptExempt, isNull);
+    });
+  });
+}
+
+/// capabilities()가 실패하는 네이티브 대역.
+class _ThrowingWake extends FakeWakeApi {
+  @override
+  Future<WakeCapabilities> capabilities() async => throw PlatformException(code: 'unavailable');
 }
