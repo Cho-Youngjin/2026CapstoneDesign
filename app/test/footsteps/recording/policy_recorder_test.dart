@@ -8,7 +8,7 @@ import 'package:app/features/footsteps/recording/policy_recorder.dart';
 import 'package:app/features/footsteps/recording/policy_session_files.dart';
 import 'package:app/features/footsteps/recording/sensor_samples.dart';
 import 'package:app/features/footsteps/recording/session_meta.dart';
-import 'package:device_probe/device_probe.dart' show StepEvent, WakeSignal;
+import 'package:device_probe/device_probe.dart' show StepDrain, StepEvent, WakeSignal;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:footstep_core/footstep_core.dart';
 import 'package:path/path.dart' as p;
@@ -443,7 +443,12 @@ void main() {
     test('stop은 알람·걸음 센서·wakelock을 먼저 거두고(그 뒤 다시 걸지 않는다) summary.json을 쓴다', () async {
       final r = await sleeping(const PolicyChoice(policyId: 'step_budget', detectorId: 'os'));
       await r.start();
+      final t0 = now.millisecondsSinceEpoch;
       wake.log.clear();
+      wake.drains.add(StepDrain(steps: [
+        StepEvent(kind: StepEvent.counter, value: 100, tMs: t0 + 1000),
+        StepEvent(kind: StepEvent.counter, value: 112, tMs: t0 + 50000),
+      ]));
 
       now = now.add(const Duration(minutes: 1));
       await r.stop();
@@ -451,6 +456,8 @@ void main() {
 
       // stopSteps가 네이티브 걸음 버퍼를 비우므로 그 전에 마지막 걸음을 꺼낸다(WakeCycle.stop).
       expect(wake.log, ['disarm', 'drainSteps', 'stopSteps', 'releaseAll', 'unregister']);
+      // 마지막으로 꺼낸 걸음은 실행기가 멈추기 전에 닿는다(멈춘 실행기는 걸음을 버린다).
+      expect(r.status.stepsSinceFix, 12);
       expect(File(p.join(dir.path, 'summary.json')).existsSync(), isTrue);
     });
 
