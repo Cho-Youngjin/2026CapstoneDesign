@@ -166,4 +166,17 @@ void main() {
     }
     expect(err.toString(), contains('--os-grid-ms'));
   });
+
+  test('step_budget --param stride_learn=true면 summary.json에 policy_stats(배운 보폭·표본 수)가 있다', () async {
+    final outDir = p.join(root.path, 'learn');
+    final code = await runReplayCli([
+      '--session', session.path, '--policy', 'step_budget', '--param', 'stride_learn=true', '--out', outDir,
+    ], out: out, err: err);
+
+    expect(code, 0, reason: err.toString());
+    final summary =
+        jsonDecode(File(p.join(outDir, 'summary.json')).readAsStringSync()) as Map<String, Object?>;
+    expect((summary['policy_params'] as Map)['stride_learn'], true);
+    expect(summary['policy_stats'], {'stride_learned_m': 0.75, 'stride_samples': 0}); // 걸음이 없는 세션
+  });
 }

@@ -219,8 +219,15 @@ class _Replay {
         gpsOnMs: _gpsOnMs,
         stayParams: config.stays.params,
         stayCount: stays.length,
+        policyStats: _policyStats(),
       ),
     );
+  }
+
+  /// 정책이 알리는 안쪽 값(ReportsStats). 알리지 않는 정책은 빈 값이라 summary.json이 이전과 같다.
+  Map<String, Object> _policyStats() {
+    if (policy case ReportsStats(:final stats)) return stats;
+    return const {};
   }
 
   PolicyContext _ctx() => PolicyContext(nowMs: _nowMs, lastFix: _lastFix);

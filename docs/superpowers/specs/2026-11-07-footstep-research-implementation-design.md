@@ -240,6 +240,9 @@ abstract class StepDetector {
 - `suppressStill=false`: 정지 억제 끄기(정지와, 정지처럼 다루는 기타 움직임 모두)
 - `vehicleProbe=false`: 탈것 확인 측위와 걸음으로 설명되지 않는 이동 판정 끄기(정지의 5분 확인은 그대로)
 
+보폭 학습(2026-11-21, 재생 평가 전용 선택 옵션 `stride_learn=true`·`stride_q`): 보행 예산의 보폭을 정책이 이미 잰 측위의 곧은
+보행 사슬로 배운다(`2026-11-21-stride-learning-design.md`). 끄면(기본) 위 규칙 그대로다.
+
 ### 5-4. 재생 실행기 (R2)
 
 ```

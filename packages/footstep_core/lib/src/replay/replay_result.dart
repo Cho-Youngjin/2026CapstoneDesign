@@ -52,6 +52,7 @@ class ReplaySummary {
     this.stayParams = const {},
     this.stayCount = 0,
     this.osGridMs,
+    this.policyStats = const {},
   });
 
   final String sessionId;
@@ -80,6 +81,10 @@ class ReplaySummary {
   /// 이전과 같다.
   final int? osGridMs;
 
+  /// 정책이 끝날 때 알린 안쪽 값(ReportsStats, 예: 배운 보폭). 비어 있지 않을 때만 summary.json에 `policy_stats`로
+  /// 남긴다 — 이 값을 내지 않는 설정의 결과 파일은 이전과 같다.
+  final Map<String, Object> policyStats;
+
   int get durationMs => endMs - startMs;
 
   int get totalFixes => fixSuccesses + continuousFixes;
@@ -106,6 +111,7 @@ class ReplaySummary {
         'fixes_per_hour': fixesPerHour,
         'stay_params': stayParams,
         'stays': stayCount,
+        if (policyStats.isNotEmpty) 'policy_stats': policyStats,
       };
 }
 

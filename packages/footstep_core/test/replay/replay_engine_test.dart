@@ -82,6 +82,12 @@ class _StepLog implements CollectionPolicy {
   }
 }
 
+/// 끝날 때 안쪽 값(ReportsStats)을 알리는 시험용 정책.
+class _WithStats extends _Scripted implements ReportsStats {
+  @override
+  Map<String, Object> get stats => const {'learned': 0.7};
+}
+
 Fix gps(int tMs, {double lat = 37.5, double lng = 127.0}) =>
     Fix(tMs: tMs, lat: lat, lng: lng, accuracyM: 5);
 
@@ -98,6 +104,12 @@ OsStepReading count(int tMs, int value) =>
     OsStepReading(tMs: tMs, kind: OsStepReading.count, value: '$value');
 
 void main() {
+  test('정책이 알린 안쪽 값(ReportsStats)은 summary.json의 policy_stats로 남고, 알리지 않으면 키가 없다', () {
+    final data = session(fixes: everySecond(0, 5000));
+    expect(replaySession(data, _WithStats(), OsStepDetector()).summary.toJson()['policy_stats'], {'learned': 0.7});
+    expect(replaySession(data, _Scripted(), OsStepDetector()).summary.toJson().containsKey('policy_stats'), isFalse);
+  });
+
   test('RequestFix는 요청 시각 이후의 첫 GPS 행을 그 행의 시각에 돌려준다', () {
     final policy = _Scripted(
       startActions: [const WakeAt(tMs: 2500, tag: 'a')],
