@@ -137,6 +137,70 @@ def test_make_all_removes_stale_figures_of_skipped_plots(tmp_path):
     assert not stale.exists()
 
 
+def _energy_policy():
+    return pd.DataFrame([
+        {"run": "fixed_1m", "est_mah_per_h": 60.0, "est_lo": 55.0, "est_hi": 66.0, "measured_mah_per_h": None},
+        {"run": "step_budget[os] e_m=50", "est_mah_per_h": 50.0, "est_lo": 45.0, "est_hi": 58.0,
+         "measured_mah_per_h": 52.0},
+    ])
+
+
+def test_energy_tradeoff_labels_estimates_and_measured(tmp_path, monkeypatch):
+    from analysis import plots
+    import matplotlib.axes
+    seen = {"measured": []}
+    orig_legend, orig_scatter = matplotlib.axes.Axes.legend, matplotlib.axes.Axes.scatter
+
+    def legend(self, *a, **k):
+        seen["labels"] = [h.get_label() for h in k.get("handles", [])]
+        return orig_legend(self, *a, **k)
+
+    def scatter(self, x, y, *a, **k):
+        seen["measured"] += list(x)
+        return orig_scatter(self, x, y, *a, **k)
+
+    monkeypatch.setattr(matplotlib.axes.Axes, "legend", legend)
+    monkeypatch.setattr(matplotlib.axes.Axes, "scatter", scatter)
+    out = plots.plot_energy_tradeoff(_path_rows(), _energy_policy(), tmp_path / "e.png", n_runs=12)
+    assert out is not None and out.stat().st_size > 1000
+    assert "빈 점·점선 = 추정(모델)" in seen["labels"] and "찬 점 = 실측" in seen["labels"]
+    assert seen["measured"] == [52.0]                      # 실측은 실측이 있는 설정만 찬 점으로 찍는다
+
+
+def test_energy_tradeoff_skips_without_estimates_and_make_all_adds_figure_6(tmp_path):
+    from analysis import plots
+    none = _energy_policy().assign(est_mah_per_h=None)
+    assert plots.plot_energy_tradeoff(_path_rows(), none, tmp_path / "e.png") is None
+    assert plots.plot_energy_tradeoff(_path_rows(), None, tmp_path / "e.png") is None
+    files = make_all(_tables(energy_policy=_energy_policy()), tmp_path)
+    assert files[-1].name == "6_tradeoff_energy.png"
+    assert plots.energy_family("step_budget[os] e_m=50 stride_learn=true", "step_budget", "os") == \
+        "step_budget[os] 보폭 학습"
+
+
+def test_energy_tradeoff_warns_when_fit_is_weak(tmp_path, monkeypatch):
+    """모델 설계가 약하면(weak) 제목에 경고가 붙고, 아니면 붙지 않는다. make_all은 energy_summary에서 weak을 넘긴다."""
+    from analysis import plots
+    import matplotlib.axes
+    titles = []
+    orig = matplotlib.axes.Axes.set_title
+
+    def spy(self, label, *a, **k):
+        titles.append(label)
+        return orig(self, label, *a, **k)
+
+    monkeypatch.setattr(matplotlib.axes.Axes, "set_title", spy)
+    assert plots.plot_energy_tradeoff(_path_rows(), _energy_policy(), tmp_path / "a.png") is not None
+    assert plots.plot_energy_tradeoff(_path_rows(), _energy_policy(), tmp_path / "b.png", weak=True) is not None
+    assert "주의" not in titles[0] and "주의" in titles[1] and "일차종속" in titles[1]
+    titles.clear()
+    make_all(_tables(energy_policy=_energy_policy(), energy_summary={"regime": "sleep", "weak": True}), tmp_path)
+    assert any("주의" in t for t in titles)
+    titles.clear()
+    make_all(_tables(energy_policy=_energy_policy(), energy_summary={"regime": "sleep", "weak": False}), tmp_path)
+    assert not any("주의" in t for t in titles)
+
+
 def test_battery_plots_do_not_mix_regimes(tmp_path, monkeypatch):
     from analysis import plots
     summary = pd.DataFrame([

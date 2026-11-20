@@ -82,7 +82,7 @@ cd research
 | `paired_stats.csv` | 같은 세션에서 `stats.target`(제안 방식)과 각 재생을 짝지은 비교: 지표마다 세션 수, 이긴·진·비긴 세션 수, 부호 검정 p(정확 이항, 양측), 평균, 평균 비율(제안 ÷ 기준)과 부트스트랩 95% 구간, 중앙값 차이(기준 − 제안, 양수 = 제안이 좋다)와 구간. `stats.use`의 세션만 쓴다 |
 | `energy_runs.csv`·`energy_fit.csv`·`energy_lomo.csv`·`energy_estimates.csv`·`energy_policy.csv`·`energy_paired.csv`·`energy_summary.json` | 배터리 추정 모델(10절) — `experiments.yaml`에 `energy` 블록이 있을 때만 |
 | `skipped.csv` | 건너뛴 세션·재생·복원과 이유 |
-| `figures/` | `1_tradeoff_fixes.png`·`1_tradeoff_mah.png`(배터리–오차 곡선), `2_battery.png`, `3_stay_f1.png`, `4_steps.png`, `5_reconstruct.png` — 값이 있는 것만 |
+| `figures/` | `1_tradeoff_fixes.png`·`1_tradeoff_mah.png`(배터리–오차 곡선), `2_battery.png`, `3_stay_f1.png`, `4_steps.png`, `5_reconstruct.png`, `6_tradeoff_energy.png`(배터리 추정–오차, 10절) — 값이 있는 것만 |
 
 - 표가 비어도(한 세션도 못 돌았거나 해당 값이 없어도) 모든 CSV에 머리줄은 쓴다. 열 이름이 없는 빈 파일은 만들지 않는다.
 - 걸음 세기·탈것·10분 넘는 머문 곳 표시가 없는 세션 하나를 `--no-reconstruct`로 돌리면 그림은 `1_tradeoff_fixes.png` 하나만 나온다. 나머지는 값이 없거나(배터리·머문 곳·걸음 세기) 복원 방법이 하나뿐이라(5번) 그리지 않는다.
@@ -135,5 +135,5 @@ cd research
   `reason = unidentified:<항>`). 가속도 감지기 설정은 수면 체제 모델로 추정하지 않는다(`awake_only`).
 - 검증: `energy_runs.csv`의 `loo_predicted`(그 회차를 빼고 맞춘 모델의 예측)와 `energy_lomo.csv`(방식 하나를 통째로 빼고 맞힌 결과).
   발표에서 모델 오차로 말할 숫자는 LOMO다.
-- `energy_policy.csv`의 `est_*`는 추정, `measured_*`는 같은 이름의 실측이다. 그림 6은 추정을 빈 점·점선, 실측을 찬 점으로 그린다.
+- `energy_policy.csv`의 `est_*`는 추정, `measured_*`는 같은 이름의 실측이다. 그림 6은 추정을 빈 점·점선, 실측을 찬 점으로 그린다(`energy_summary.json`의 `weak`이면 제목에 경고를 붙인다).
 - 수면 체제 회차가 없으면 `energy_summary.json`의 `status`가 `no_runs`이고 추정은 모두 `no_fit`이다. 그림 6은 그리지 않는다.

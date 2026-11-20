@@ -326,7 +326,8 @@ def main(argv: list[str] | None = None) -> int:
     write_tables(tables, exp.results_dir)
     if exp.plots and not a.no_plots:
         from .plots import make_all
-        for f in make_all(tables, exp.results_dir / "figures"):
+        extra = exp.energy["plot_extra_runs"] if exp.energy else []
+        for f in make_all(tables, exp.results_dir / "figures", energy_extra_runs=extra):
             print(f"그림: {f}")
     _print_summary(tables)
     print(f"\n결과: {exp.results_dir}")

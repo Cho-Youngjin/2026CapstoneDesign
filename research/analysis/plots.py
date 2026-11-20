@@ -9,8 +9,10 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 from matplotlib import font_manager  # noqa: E402
+from matplotlib.lines import Line2D  # noqa: E402
 
 from .battery import method_label  # noqa: E402
 
@@ -230,8 +232,75 @@ def plot_reconstruct(path: pd.DataFrame, out: Path):
     return _save(fig, out)
 
 
-def make_all(tables: dict[str, pd.DataFrame], fig_dir: Path) -> list[Path]:
+REGIME_NAME = {"sleep": "수면", "awake": "깨움"}
+
+
+def energy_family(run: str, policy: str, detector: str) -> str:
+    """그림 6의 계열. 보폭 학습판(stride_learn=true)은 같은 정책의 고정 보폭판과 다른 선으로 잇는다."""
+    name = family(policy, detector)
+    return f"{name} 보폭 학습" if "stride_learn=true" in str(run) else name
+
+
+def plot_energy_tradeoff(path: pd.DataFrame, energy_policy: pd.DataFrame | None, out: Path,
+                         extra_runs=(), n_runs: int | None = None, regime: str = "sleep", weak: bool = False):
+    """6. 배터리(추정)–오차: 재생 설정을 추정 시간당 mAh(빈 점·점선, 가로 막대 = 95% 구간)에 놓는다. 같은 이름의
+    실측이 있는 설정은 실측 시간당 mAh(찬 점)를 같은 높이에 찍고 추정과 회색 선으로 이어, 모델이 얼마나 어긋나는지
+    보이게 한다. 세로는 그림 1과 같은 경로 오차 P95(로그)다. 본 실험(main_runs)과 extra_runs(예: 보폭 학습판)만 그린다.
+    추정이 하나도 없으면(배터리 회차가 아직 없음) 그리지 않는다. weak(모델 설계가 거의 일차종속)이면 제목에 경고를 붙인다 —
+    계수 분할을 믿기 어려운 추정이 믿을 만한 것처럼 보이지 않게 한다."""
+    if energy_policy is None or energy_policy.empty or energy_policy["est_mah_per_h"].isna().all():
+        return None
+    df, scope = _scope(path)
+    if df.empty or df["p95_m"].isna().all():
+        return None
+    method = pick_method(df)
+    df = df[df["method"] == method]
+    shown = pd.concat([main_runs(df), df[df["run"].isin(list(extra_runs))]]).drop_duplicates()
+    g = shown.groupby(["run", "policy", "detector"], sort=True).agg(y=("p95_m", "mean")).reset_index()
+    g = g.merge(energy_policy[["run", "est_mah_per_h", "est_lo", "est_hi", "measured_mah_per_h"]], on="run")
+    g = g.dropna(subset=["est_mah_per_h", "y"])
+    if g.empty:
+        return None
+    g["family"] = [energy_family(r, p, d) for r, p, d in zip(g["run"], g["policy"], g["detector"])]
+    names = [f for f in FAMILY_ORDER if f in set(g["family"])] + sorted(set(g["family"]) - set(FAMILY_ORDER))
+    fig, ax = plt.subplots(figsize=(8, 5))
+    for i, name in enumerate(names):
+        f = g[g["family"] == name].sort_values("est_mah_per_h")
+        color = _color(i)
+        x = f["est_mah_per_h"].astype(float)
+        lo = (x - f["est_lo"].astype(float)).clip(lower=0).fillna(0).to_numpy()
+        hi = (f["est_hi"].astype(float) - x).clip(lower=0).fillna(0).to_numpy()
+        ax.errorbar(x.to_numpy(), f["y"].to_numpy(dtype=float), xerr=np.vstack([lo, hi]), color=color, linewidth=1.5,
+                    linestyle="none" if name == "현재 앱" else "--", marker="o", markersize=7,
+                    markerfacecolor="white", markeredgecolor=color, markeredgewidth=1.5, elinewidth=0.8,
+                    capsize=2, label=name if i < len(SERIES) else f"기타: {name}", zorder=3)
+        m = f.dropna(subset=["measured_mah_per_h"])
+        for x0, x1, y in zip(m["est_mah_per_h"], m["measured_mah_per_h"], m["y"]):
+            ax.plot([x0, x1], [y, y], color=MUTED, linewidth=1, zorder=2)
+        ax.scatter(m["measured_mah_per_h"], m["y"], color=color, s=49, edgecolors="white", linewidths=1.5, zorder=4)
+    handles, _ = ax.get_legend_handles_labels()
+    handles += [Line2D([], [], marker="o", linestyle="--", color=INK, markerfacecolor="white",
+                       label="빈 점·점선 = 추정(모델)"),
+                Line2D([], [], marker="o", linestyle="none", color=INK, label="찬 점 = 실측")]
+    ax.legend(handles=handles, frameon=False, fontsize=8, loc="upper right")
+    ax.set_yscale("log")
+    runs_note = f", 회차 {n_runs}개" if n_runs else ""
+    ax.set_xlabel(f"시간당 mAh — 추정({REGIME_NAME.get(regime, regime)} 체제 모델{runs_note}), 찬 점은 실측")
+    ax.set_ylabel("경로 오차 P95 (m, 로그)")
+    title = f"배터리(추정)–경로 오차 ({method}, {scope} 세션 평균)"
+    if weak:
+        title += "\n주의: 모델 설계가 거의 일차종속이라 추정의 항별 분할을 믿기 어렵다"
+    ax.set_title(title, loc="left")
+    return _save(fig, out)
+
+
+def make_all(tables: dict, fig_dir: Path, energy_extra_runs=()) -> list[Path]:
     fig_dir = Path(fig_dir)
+    energy_runs = tables.get("energy_runs")
+    n_runs = int(energy_runs["used"].sum()) if energy_runs is not None and len(energy_runs) else None
+    energy_summary = tables.get("energy_summary") or {}
+    regime = energy_summary.get("regime", "sleep")
+    weak = bool(energy_summary.get("weak"))
     plans = [
         ("1_tradeoff_fixes.png", lambda out: plot_tradeoff(tables["path_metrics"], out)),
         ("1_tradeoff_mah.png", lambda out: plot_tradeoff(tables["path_metrics"], out, battery=tables["battery_summary"])),
@@ -239,6 +308,8 @@ def make_all(tables: dict[str, pd.DataFrame], fig_dir: Path) -> list[Path]:
         ("3_stay_f1.png", lambda out: plot_stay_f1(tables["stay_metrics"], out)),
         ("4_steps.png", lambda out: plot_steps(tables["step_metrics"], out)),
         ("5_reconstruct.png", lambda out: plot_reconstruct(tables["path_metrics"], out)),
+        ("6_tradeoff_energy.png", lambda out: plot_energy_tradeoff(tables["path_metrics"], tables.get("energy_policy"),
+                                                                   out, energy_extra_runs, n_runs, regime, weak)),
     ]
     made = []
     for name, draw in plans:
