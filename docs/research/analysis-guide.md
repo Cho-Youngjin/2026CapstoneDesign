@@ -136,7 +136,8 @@ cd research
 - 검증: `energy_runs.csv`의 `loo_predicted`(그 회차를 빼고 맞춘 모델의 예측)와 `energy_lomo.csv`(방식 하나를 통째로 빼고 맞힌 결과).
   발표에서 모델 오차로 말할 숫자는 LOMO다.
 - `energy_policy.csv`의 `est_*`는 추정, `measured_*`는 같은 이름의 실측이다. 그림 6은 추정을 빈 점·점선, 실측을 찬 점으로 그린다(`energy_summary.json`의 `weak`이면 제목에 경고를 붙인다). `measured_n`은 배터리 요약(`battery_summary.csv`)의 회차 수라 `min_hours`보다 짧은 회차도 세어져 있을 수 있다 — 모델이 맞추기에 쓴 회차 수와 다를 수 있다(쓴 회차는 `energy_runs.csv`의 `used`).
-- 수면 체제 회차가 없으면 `energy_summary.json`의 `status`가 `no_runs`이고 추정은 모두 `no_fit`이다. 그림 6은 그리지 않는다.
+- 그림 6의 95% 구간은 끝점 그대로 그린다(구간이 점 추정을 품지 않아도 점까지 늘리지 않는다). 한 설정의 추정(재생한 세션 평균)과 경로 오차(복원에 성공한 세션 평균)가 같은 세션 집합일 때만 점을 찍는다 — 복원이 일부 세션에서 실패했으면 그 설정은 빼고 제목에 뺀 개수를 적는다.
+- 수면 체제 회차가 없거나 세션이 맞는 설정이 하나도 없으면 그림 6은 그리지 않는다. 회차가 없으면 `energy_summary.json`의 `status`가 `no_runs`이고 추정은 모두 `no_fit`이다.
 
 ### 10-1. 계수가 믿을 만한지 읽는 법 (`condition`·`flags`)
 
@@ -154,4 +155,4 @@ cd research
   - 그 밖의 값(`unidentified:<항>`·`awake_only`·`no_fit`·`no_features`)은 점 추정 자체를 못 낸 이유(`reason`)와 같다.
   - 그림 6은 구간이 없는 추정을 빈 마름모로 그리고 범례에 '구간 없음'을 적는다(폭 0짜리 막대는 좁은 구간처럼 보이기 때문이다).
 - 구간은 회차·세션을 다시 뽑은 변동만 담는다. `energy_paired.csv`의 구간은 세션 변동만이고 계수의 불확실성은 들어 있지 않다.
-- 값이 빠진 행: `energy_estimates.csv`의 `reason = no_features`는 그 재생의 특징값을 세지 못한 것이다(0으로 채워 추정하지 않는다). `energy_runs.csv`의 `why_not`에는 `no_rate`(시간당 mAh가 없거나 무한대)·`bad_hours`(시간이 무한대)도 나온다. 폰 회차의 특징값을 못 세면 `skipped.csv`에 `what = energy` 줄이 남는다(`battery_runs.csv` 행은 그대로다).
+- 값이 빠진 행: `energy_estimates.csv`의 `reason = no_features`는 그 재생의 특징값을 세지 못한 것이다(0으로 채워 추정하지 않는다). 못 센 재생도 행은 남고 `skipped.csv`에 `what = <설정> / energy` 줄이 짝으로 남는다 — 평가용 재생이 전부 못 세도 정책표의 범위(`scope`)는 평가용 그대로다. `energy_runs.csv`의 `why_not`에는 `no_rate`(시간당 mAh가 없거나 무한대)·`bad_hours`(시간이 무한대)도 나온다. 폰 회차의 특징값을 못 세면 `skipped.csv`에 `what = energy` 줄이 남는다(`battery_runs.csv` 행은 그대로다).
