@@ -210,13 +210,13 @@ def test_energy_tradeoff_marks_points_without_an_interval_distinctly(tmp_path, m
     assert seen["bars"] == [(55.0, 66.0)] and seen["diamonds"] == [50.0]
 
 
-def _drawn_energy_axes(monkeypatch, tmp_path, policy, **kwargs):
-    """그림 6을 그린 뒤 그 축을 돌려준다(저장하며 닫힌 그림의 축도 데이터는 남아 있다)."""
+def _drawn_energy_axes(monkeypatch, tmp_path, policy, path=None, **kwargs):
+    """그림 6을 그린 뒤 (파일 경로, 그 축)을 돌려준다(저장하며 닫힌 그림의 축도 데이터는 남아 있다). 안 그렸으면 둘 다 None."""
     from analysis import plots
     grabbed = []
     orig = plots._save
     monkeypatch.setattr(plots, "_save", lambda fig, out: (grabbed.append(fig), orig(fig, out))[1])
-    out = plots.plot_energy_tradeoff(_path_rows(), policy, tmp_path / "i.png", **kwargs)
+    out = plots.plot_energy_tradeoff(_path_rows() if path is None else path, policy, tmp_path / "i.png", **kwargs)
     return out, (grabbed[0].axes[0] if grabbed else None)
 
 
@@ -244,6 +244,73 @@ def test_energy_tradeoff_draws_interval_endpoints_even_when_they_miss_the_estima
     _, ax = _drawn_energy_axes(monkeypatch, tmp_path, _energy_policy())       # 점을 품은 보통 구간은 그대로다
     assert _interval_spans(ax) == [(45.0, 58.0), (55.0, 66.0)]
     assert _estimate_marker_xs(ax) == [50.0, 60.0]
+
+
+def _session_path_rows(spec):
+    """spec = [(세션, 설정, 사용처, P95)] → 복원 방법 하나(straight)의 경로 오차 행."""
+    return pd.DataFrame([
+        {"session": s, "use": use, "run": run, "policy": run.split("[")[0].split(" ")[0], "detector": "os",
+         "params": "e_m=50" if run.startswith("step_budget") else "", "ttff": 0.0, "method": "straight",
+         "fixes_per_hour": 60.0, "p95_m": p95} for s, run, use, p95 in spec])
+
+
+def _session_estimates(spec):
+    """spec = [(세션, 설정, 사용처)] → 특징값이 다 있는 재생 행(energy_estimates)."""
+    return pd.DataFrame([{"session": s, "use": use, "run": run, "requests_per_h": 60.0, "continuous_share": 0.0,
+                          "os_steps": 0, "activity": 0, "accel": 0, "est_mah_per_h": 55.0} for s, run, use in spec])
+
+
+def test_energy_tradeoff_draws_only_runs_whose_error_and_energy_cover_the_same_sessions(tmp_path, monkeypatch):
+    """복원이 일부 세션에서 실패하면 경로 오차는 살아남은 세션만, 추정은 재생한 모든 세션을 평균한다. 한 점에 서로 다른
+    세션 집합의 두 값이 섞이지 않도록 세션이 다른 설정은 그리지 않는다."""
+    from analysis import plots
+    import matplotlib.axes
+    step = "step_budget[os] e_m=50"
+    path = _session_path_rows([("s1", "fixed_1m", "pilot", 20.0), ("s2", "fixed_1m", "pilot", 22.0),
+                               ("s1", step, "pilot", 10.0)])                 # s2의 step_budget 복원은 실패했다
+    both = [(s, run, "pilot") for s in ("s1", "s2") for run in ("fixed_1m", step)]
+    titles = []
+    orig = matplotlib.axes.Axes.set_title
+    monkeypatch.setattr(matplotlib.axes.Axes, "set_title", lambda self, label, *a, **k: (titles.append(label),
+                                                                                     orig(self, label, *a, **k))[1])
+    out, ax = _drawn_energy_axes(monkeypatch, tmp_path, _energy_policy(), path=path,
+                                 estimates=_session_estimates(both))
+    assert out is not None
+    assert _estimate_marker_xs(ax) == [60.0]                                  # fixed_1m만: step_budget은 세션이 다르다
+    assert "세션이 달라 뺀 설정 1개" in titles[-1]
+    # 같은 세션이면 둘 다 그린다(제목에 뺀 설정 이야기도 없다)
+    titles.clear()
+    full = _session_path_rows([("s1", "fixed_1m", "pilot", 20.0), ("s2", "fixed_1m", "pilot", 22.0),
+                               ("s1", step, "pilot", 10.0), ("s2", step, "pilot", 12.0)])
+    out, ax = _drawn_energy_axes(monkeypatch, tmp_path, _energy_policy(), path=full, estimates=_session_estimates(both))
+    assert _estimate_marker_xs(ax) == [50.0, 60.0] and "뺀 설정" not in titles[-1]
+    # 추정을 낸 세션도 경로 오차의 세션과 같아야 한다: s2의 step_budget 특징값을 못 셌다면 양쪽 다 s1뿐이라 그린다
+    nofeat = _session_estimates(both)
+    nofeat.loc[(nofeat["session"] == "s2") & (nofeat["run"] == step), "requests_per_h"] = None
+    out, ax = _drawn_energy_axes(monkeypatch, tmp_path, _energy_policy(), path=path, estimates=nofeat)
+    assert _estimate_marker_xs(ax) == [50.0, 60.0]
+    # 추정 표가 없으면(예전 호출) 이 검사를 하지 않는다
+    out, ax = _drawn_energy_axes(monkeypatch, tmp_path, _energy_policy(), path=path)
+    assert _estimate_marker_xs(ax) == [50.0, 60.0]
+
+
+def test_energy_tradeoff_does_not_mix_eval_errors_with_pilot_energy(tmp_path, monkeypatch):
+    """경로 오차는 평가용 세션, 추정은 예비용 세션으로 낸 범위 불일치도 세션 집합이 달라 걸러진다. 맞는 설정이 하나도
+    없으면 그리지 않는다."""
+    path = _session_path_rows([("e1", "fixed_1m", "eval", 20.0), ("e1", "step_budget[os] e_m=50", "eval", 10.0)])
+    pilot_only = _session_estimates([("p1", "fixed_1m", "pilot"), ("p1", "step_budget[os] e_m=50", "pilot")])
+    out, ax = _drawn_energy_axes(monkeypatch, tmp_path, _energy_policy(), path=path, estimates=pilot_only)
+    assert out is None and ax is None
+
+
+def test_make_all_passes_the_estimates_to_figure_6(tmp_path):
+    step = "step_budget[os] e_m=50"
+    path = _session_path_rows([("s1", "fixed_1m", "pilot", 20.0), ("s1", step, "pilot", 10.0)])
+    both = _session_estimates([(s, run, "pilot") for s in ("s1", "s2") for run in ("fixed_1m", step)])
+    files = make_all(_tables(path_metrics=path, energy_policy=_energy_policy(), energy_estimates=both), tmp_path)
+    assert "6_tradeoff_energy.png" not in [f.name for f in files]         # 세션이 s2까지 달라 그릴 설정이 없다
+    files = make_all(_tables(path_metrics=path, energy_policy=_energy_policy()), tmp_path)
+    assert files[-1].name == "6_tradeoff_energy.png"
 
 
 def test_energy_tradeoff_skips_without_estimates_and_make_all_adds_figure_6(tmp_path):
