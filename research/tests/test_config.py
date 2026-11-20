@@ -63,6 +63,7 @@ def test_repo_config_files_load():
     assert exp.tune["betas"] == [2, 5, 10, 20, 50] and exp.tune["sigmas"] == [3, 5, 10]
     assert any(r.policy == "step_budget" and r.detector == "adaptive" for r in exp.runs)
     assert all(s["use"] in {"pilot", "eval", "battery"} for s in load_sessions(exp.sessions_file))
+    assert any(r.policy == "step_budget" and r.detector == "os" and r.os_grid_ms == 5000 for r in exp.runs)
 
 
 def test_token_env_overrides_yaml(tmp_path, monkeypatch):
@@ -80,3 +81,10 @@ def test_token_env_overrides_yaml(tmp_path, monkeypatch):
 def test_overrides(tmp_path):
     exp = load_experiment(RESEARCH / "experiments.yaml", data_dir=tmp_path / "d", results_dir=tmp_path / "r")
     assert exp.data_dir == tmp_path / "d" and exp.results_dir == tmp_path / "r"
+
+
+def test_expand_runs_os_grid():
+    runs = expand_runs([{"policy": "step_budget", "detector": "os", "params": {"e_m": 50},
+                         "os_grid_ms": [0, 5000]}], default_ttff=0)
+    assert [r.os_grid_ms for r in runs] == [0, 5000]
+    assert expand_runs([{"policy": "fixed_1m"}], default_ttff=0)[0].os_grid_ms == 0

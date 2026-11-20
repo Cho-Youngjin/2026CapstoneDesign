@@ -1,8 +1,11 @@
-"""배터리 회차 검증: 기록하는 동안 시스템 GPS가 실제로 얼마나 켜져 있었나(batterystats 기록으로).
+"""배터리 회차 검증: 기록하는 동안 시스템 GPS가 실제로 얼마나 켜져 있었나, CPU가 얼마나 깨어 있었나(batterystats 기록으로).
 
 앱이 세는 GPS 켜짐(summary.json의 gps_on_s)은 앱이 요청한 시간이다. 다른 요청(앱이 앞서 열고 해제하지 못한 위치 요청 등)이
 GPS를 켜 두면 앱 숫자로는 보이지 않는다. 2026-11-19에 정책 실행 회차 내내 GPS가 켜져 있던 것을 이 방법으로 찾았다
 (packages/geolocator_android/PATCHED.md). 회차를 비교에 쓰기 전에 한 번씩 돌린다.
+
+CPU 가동(running)은 수면 체제(2026-11-20 설계)가 CPU를 재웠다는 1차 증거다. 깨움 체제 회차는 기록 내내 wakelock을 잡아
+거의 100%이고, 수면 체제 회차는 무기록과 비슷해야 한다. +running 횟수는 CPU가 깬 횟수(알람 등)다.
 
     adb shell dumpsys batterystats > data/batterystats-YYYYMMDD.txt     # 그날 저녁, 다음 완충 전에
     .venv/Scripts/python -m analysis.gps_check data/batterystats-YYYYMMDD.txt
@@ -19,14 +22,15 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .battery import regime
 from .config import load_sessions
 
 _LINE = re.compile(r"^\s+(\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}) \d+ (.*)$")
-TOGGLES = ("gps", "screen")
+TOGGLES = ("gps", "screen", "running")
 
 
 def parse_history(lines, year: int) -> list[tuple[datetime, str, bool | None]]:
-    """'Battery History'의 +gps/-gps·+screen/-screen 바뀜을 (현지 시각, 이름, 켜짐)으로 돌려준다.
+    """'Battery History'의 +gps/-gps·+screen/-screen·+running/-running 바뀜을 (현지 시각, 이름, 켜짐)으로 돌려준다.
 
     기록이 어디까지 덮는지 알 수 있게 첫 줄과 마지막 줄 시각을 ("", None) 항목으로 앞뒤에 넣는다."""
     events, inside, first, last = [], False, None, None
@@ -52,10 +56,14 @@ def parse_history(lines, year: int) -> list[tuple[datetime, str, bool | None]]:
     return [(first, "", None), *events, (last, "", None)]
 
 
+def _covers(events, start: datetime, end: datetime) -> bool:
+    return bool(events) and events[0][0] <= start and events[-1][0] >= end
+
+
 def on_seconds(events, key: str, start: datetime, end: datetime) -> float | None:
     """[start, end) 동안 key가 켜져 있던 초. 기록이 구간을 다 덮지 못하면(덤프 전후) 알 수 없어 None."""
     own = [(t, on) for t, k, on in events if k == key]
-    if not events or events[0][0] > start or events[-1][0] < end:
+    if not _covers(events, start, end):
         return None
     state = False
     for t, on in own:
@@ -73,6 +81,13 @@ def on_seconds(events, key: str, start: datetime, end: datetime) -> float | None
     return total
 
 
+def count_on(events, key: str, start: datetime, end: datetime) -> int | None:
+    """[start, end) 동안 key가 켜진(+) 횟수 — running이면 CPU가 깬 횟수다. 기록이 구간을 다 덮지 못하면 None."""
+    if not _covers(events, start, end):
+        return None
+    return sum(1 for t, k, on in events if k == key and on and start <= t < end)
+
+
 def check_run(session_dir: Path, events, until_ms: int | None, utc_offset_h: float) -> dict:
     meta = json.loads((session_dir / "meta.json").read_text(encoding="utf-8"))
     shift = timedelta(hours=utc_offset_h)
@@ -85,15 +100,18 @@ def check_run(session_dir: Path, events, until_ms: int | None, utc_offset_h: flo
     if until_ms is not None:
         cut = (datetime.fromtimestamp(until_ms / 1000, timezone.utc) + shift).replace(tzinfo=None)
         end = cut if end is None else min(end, cut)
-    row = {"session": session_dir.name, "policy": (meta.get("policy") or {}).get("policyId"),
+    row = {"session": session_dir.name, "policy": (meta.get("policy") or {}).get("policyId"), "regime": regime(meta),
            "start": start, "end": end, "sys_gps_s": None, "sys_gps_share": None, "screen_s": None,
-           "app_gps_s": None}
+           "running_s": None, "running_share": None, "running_ups": None, "app_gps_s": None}
     if end is None or end <= start:
         return row
     span = (end - start).total_seconds()
     gps = on_seconds(events, "gps", start, end)
+    running = on_seconds(events, "running", start, end)
     row.update(sys_gps_s=gps, sys_gps_share=None if gps is None else gps / span,
-               screen_s=on_seconds(events, "screen", start, end))
+               screen_s=on_seconds(events, "screen", start, end),
+               running_s=running, running_share=None if running is None else running / span,
+               running_ups=count_on(events, "running", start, end))
     summary = session_dir / "summary.json"
     if summary.exists() and until_ms is None:
         row["app_gps_s"] = json.loads(summary.read_text(encoding="utf-8")).get("gps_on_s")
@@ -112,7 +130,7 @@ def main(argv=None) -> int:
     lines = Path(args.dump).read_text(encoding="utf-8-sig", errors="replace").splitlines()
     events = parse_history(lines, args.year)
     if not events:
-        print("Battery History에서 GPS·화면 기록을 찾지 못했습니다.")
+        print("Battery History에서 GPS·화면·CPU 기록을 찾지 못했습니다.")
         return 1
     print(f"기록 범위: {events[0][0]:%m-%d %H:%M} ~ {events[-1][0]:%m-%d %H:%M}")
     for s in load_sessions(Path(args.sessions)):
@@ -125,8 +143,13 @@ def main(argv=None) -> int:
         if r["sys_gps_share"] is None:
             continue
         app = "" if r["app_gps_s"] is None else f", 앱이 센 GPS {r['app_gps_s']:.0f}초"
-        print(f"{r['session']} {r['policy']}: 시스템 GPS {r['sys_gps_share']:.0%} ({r['sys_gps_s']:.0f}초){app}, "
-              f"화면 {r['screen_s'] or 0:.0f}초")
+        cpu = ""
+        if r["running_share"] is not None:
+            hours = (r["end"] - r["start"]).total_seconds() / 3600
+            cpu = (f", CPU 가동 {r['running_share']:.0%} (+running {r['running_ups']}회, "
+                   f"시간당 {r['running_ups'] / hours:.0f}회)")
+        print(f"{r['session']} {r['policy']}[{r['regime']}]: 시스템 GPS {r['sys_gps_share']:.0%} "
+              f"({r['sys_gps_s']:.0f}초){app}, 화면 {r['screen_s'] or 0:.0f}초{cpu}")
     return 0
 
 

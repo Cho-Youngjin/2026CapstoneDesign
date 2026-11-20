@@ -104,3 +104,11 @@ def test_timeout_is_optional_and_expiry_becomes_cli_error(tmp_path):
 
     with pytest.raises(CliError, match="시간 초과"):
         DartCli(tmp_path, dart="dart", run=hang, timeout_s=1).steps(tmp_path, "os", tmp_path / "c")
+
+
+def test_os_grid_label_key_and_args():
+    s = RunSpec("step_budget", "os", params=(("e_m", "50"),), os_grid_ms=5000)
+    assert s.label == "step_budget[os] e_m=50 grid=5s"
+    assert s.key == "step_budget-os-e_m=50-ttff0-g5000"
+    assert replay_args(Path("S"), s, Path("O"))[-2:] == ["--os-grid-ms", "5000"]
+    assert "--os-grid-ms" not in replay_args(Path("S"), RunSpec("step_budget"), Path("O"))

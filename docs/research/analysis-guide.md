@@ -102,9 +102,10 @@ cd research
 
 - `local_straight`는 서버 `straight`와 달리 머문 곳 중심 치환·10분 공백(`estimated`) 처리를 하지 않는다. 서버 없이 도는 기준선이다.
 - 경로 오차는 '가장 가까운 경로까지 거리'라 시간 순서를 보지 않는다. 같은 길을 되돌아온 경로에서는 오차가 실제보다 작게 나온다.
-- 배터리–오차 곡선(1번 그림)은 본 실험만 그린다(ttff 0, 파라미터가 없거나 `e_m` 하나). 절제 실험·ttff 민감도는 `path_metrics.csv`로 본다. 실기기 mAh판(`1_tradeoff_mah.png`)은 배터리 방식 이름과 재생 이름이 같을 때만 점이 찍힌다(예: `step_budget[adaptive] e_m=50`). 머문 곳 F1(3번 그림)도 본 실험 재생만 그린다.
+- 배터리–오차 곡선(1번 그림)은 본 실험만 그린다(ttff 0, 파라미터가 없거나 `e_m` 하나). 절제 실험·ttff 민감도는 `path_metrics.csv`로 본다. 실기기 mAh판(`1_tradeoff_mah.png`)은 배터리 방식 이름과 재생 이름이 같을 때만 점이 찍힌다(예: `step_budget[adaptive] e_m=50`). 머문 곳 F1(3번 그림)도 본 실험 재생만 그린다. 라벨에 `grid=5s`가 붙은 재생(`os_grid_ms: 5000`)은 수면 체제 D와 같은 조건(OS 걸음을 5초 격자에만 넘김, 설계 2026-11-20 5장)이라 곡선에 넣지 않고 `path_metrics.csv`에서 실기기 D와 견준다.
 - 정답 GPS 자체에도 오차가 있다(설계 10장 위험 7). 실내 정지 구간은 정답이 약 7초 간격이다.
 - 세션 데이터(`research/data/`)와 결과(`research/results/`)는 커밋하지 않는다. 가상환경(`research/.venv/`)도 올리지 않는다.
+- 배터리 회차 검사(`python -m analysis.gps_check <batterystats 덤프>`)는 회차마다 시스템 GPS 켜짐과 CPU 가동 비율(`running`)·`+running` 횟수(CPU가 깬 횟수)를 낸다. 수면 체제 회차의 CPU 가동은 무기록과 비슷해야 한다.
 
 ## 8. 문제가 생기면
 

@@ -13,13 +13,15 @@ from .battery import method_label
 
 @dataclass(frozen=True)
 class RunSpec:
-    """재생 한 번의 설정. params·detector_params·stay_params는 (이름, 값) 튜플을 이름순으로 둔다(해시·비교용)."""
+    """재생 한 번의 설정. params·detector_params·stay_params는 (이름, 값) 튜플을 이름순으로 둔다(해시·비교용).
+    os_grid_ms가 0이 아니면 OS 걸음과 감지기 시계를 그 격자 시각에만 넘긴다(수면 체제 D와 같은 조건, --os-grid-ms)."""
     policy: str
     detector: str = "os"
     params: tuple = ()
     detector_params: tuple = ()
     ttff: float = 0
     stay_params: tuple = ()
+    os_grid_ms: int = 0
 
     @property
     def label(self) -> str:
@@ -31,6 +33,8 @@ class RunSpec:
             text += f" ttff={self.ttff:g}"
         if self.stay_params:
             text += " " + " ".join(f"stay.{k}={v}" for k, v in self.stay_params)
+        if self.os_grid_ms:
+            text += f" grid={self.os_grid_ms / 1000:g}s"
         return text
 
     @property
@@ -41,6 +45,8 @@ class RunSpec:
         parts += [f"d.{k}={v}" for k, v in self.detector_params]
         parts.append(f"ttff{self.ttff:g}")
         parts += [f"s.{k}={v}" for k, v in self.stay_params]
+        if self.os_grid_ms:
+            parts.append(f"g{self.os_grid_ms}")
         return "-".join(parts).replace("/", "_").replace(" ", "_")
 
 
@@ -53,6 +59,8 @@ def replay_args(session_dir: Path, spec: RunSpec, out_dir: Path) -> list[str]:
         args += ["--detector-param", f"{k}={v}"]
     for k, v in spec.stay_params:
         args += ["--stay-param", f"{k}={v}"]
+    if spec.os_grid_ms:
+        args += ["--os-grid-ms", str(spec.os_grid_ms)]
     return args
 
 
