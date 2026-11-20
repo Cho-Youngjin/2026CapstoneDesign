@@ -1,7 +1,7 @@
 import json
 from datetime import datetime
 
-from analysis.gps_check import check_run, count_on, on_seconds, parse_history
+from analysis.gps_check import check_run, check_window, count_on, main, on_seconds, parse_history
 
 DUMP = """﻿Battery History [Format: 2] (7% used):
   11-19 14:00:00.000 RESET:TIME: 2026-11-19-14-00-00-000
@@ -83,3 +83,39 @@ def test_running_share_and_wakeups(tmp_path):
     assert r["regime"] == "sleep" and r["running_s"] == 12 and r["running_ups"] == 3
     assert abs(r["running_share"] - 12 / 120) < 1e-9
     assert r["sys_gps_s"] == 0
+
+
+def test_check_window_reports_gps_screen_and_cpu_for_the_window_only():
+    events = parse_history(DUMP_SLEEP.splitlines(), 2026)
+    w = check_window(events, datetime(2026, 11, 21, 10, 0), datetime(2026, 11, 21, 10, 2))
+    assert w["sys_gps_s"] == 0 and w["screen_s"] == 0
+    assert w["running_s"] == 12 and abs(w["running_share"] - 0.1) < 1e-9
+    assert w["running_ups"] == 3 and abs(w["running_ups_per_h"] - 90) < 1e-9     # 2분에 3번 = 시간당 90번
+    # 구간을 줄이면 그 구간만 센다: 10:00:20~10:01:20에는 +running이 10:00:30·10:01:00 둘뿐이다
+    w = check_window(events, datetime(2026, 11, 21, 10, 0, 20), datetime(2026, 11, 21, 10, 1, 20))
+    assert w["running_ups"] == 2 and abs(w["running_ups_per_h"] - 120) < 1e-9
+
+
+def test_check_window_is_unknown_when_the_dump_does_not_cover_it():
+    events = parse_history(DUMP_SLEEP.splitlines(), 2026)
+    w = check_window(events, datetime(2026, 11, 21, 9, 0), datetime(2026, 11, 21, 10, 2))      # 덤프 시작 전
+    assert w is None
+    assert check_window(events, datetime(2026, 11, 21, 10, 1), datetime(2026, 11, 21, 10, 5)) is None   # 덤프 끝 뒤
+    assert check_window([], datetime(2026, 11, 21, 10, 0), datetime(2026, 11, 21, 10, 1)) is None
+
+
+def test_main_window_option_prints_the_window_without_sessions(tmp_path, capsys):
+    dump = tmp_path / "batterystats-20261121-1000.txt"
+    dump.write_text(DUMP_SLEEP, encoding="utf-8")
+    # sessions.yaml도 data/sessions도 없다 — 무기록·Doze 구간은 세션이 아니다
+    rc = main([str(dump), "--year", "2026", "--sessions", str(tmp_path / "none.yaml"),
+               "--window", "11-21 10:00", "11-21 10:02"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "11-21 10:00 ~ 11-21 10:02" in out
+    assert "CPU 가동 10%" in out and "+running 3회" in out and "시간당 90회" in out
+    assert "시스템 GPS 0%" in out
+
+    rc = main([str(dump), "--year", "2026", "--window", "11-21 09:00", "11-21 10:02"])
+    out = capsys.readouterr().out
+    assert rc == 1 and "알 수 없음" in out

@@ -7,8 +7,12 @@ GPS를 켜 두면 앱 숫자로는 보이지 않는다. 2026-11-19에 정책 실
 CPU 가동(running)은 수면 체제(2026-11-20 설계)가 CPU를 재웠다는 1차 증거다. 깨움 체제 회차는 기록 내내 wakelock을 잡아
 거의 100%이고, 수면 체제 회차는 무기록과 비슷해야 한다. +running 횟수는 CPU가 깬 횟수(알람 등)다.
 
-    adb shell dumpsys batterystats > data/batterystats-YYYYMMDD.txt     # 그날 저녁, 다음 완충 전에
-    .venv/Scripts/python -m analysis.gps_check data/batterystats-YYYYMMDD.txt
+    adb shell dumpsys batterystats > data/batterystats-YYYYMMDD-HHMM.txt     # 그날 저녁, 다음 완충 전에
+    .venv/Scripts/python -m analysis.gps_check data/batterystats-YYYYMMDD-HHMM.txt      # research/에서 돌린다
+
+세션이 아닌 구간(무기록·Doze 강제 등)은 --window로 그 구간만 본다(폰 현지 시각, 연도는 --year):
+
+    .venv/Scripts/python -m analysis.gps_check data/batterystats-YYYYMMDD-HHMM.txt --window "11-21 10:00" "11-21 11:00"
 
 삼성 폰은 100% 충전 뒤 충전기를 뽑을 때 기록을 지우므로 그날 회차는 그날(다음 완충 전) 덤프에만 남는다.
 기록 시각은 폰의 현지 시각이고 연도가 없다. 세션 시각(UTC)을 --utc-offset(기본 +9시간) 만큼 옮겨 맞춘다.
@@ -118,6 +122,28 @@ def check_run(session_dir: Path, events, until_ms: int | None, utc_offset_h: flo
     return row
 
 
+def check_window(events, start: datetime, end: datetime) -> dict | None:
+    """세션이 아닌 구간(무기록·Doze 강제 등) [start, end)의 시스템 GPS·화면·CPU 가동. 폰 현지 시각이다.
+
+    세션(meta.json)이 없어도 돌리려고 check_run과 같은 on_seconds·count_on으로 구간만 잰다. 덤프가 구간을 다 덮지
+    못하면 알 수 없어 None이다(0%로 보이면 안 된다)."""
+    if end <= start or not _covers(events, start, end):
+        return None
+    span = (end - start).total_seconds()
+    gps = on_seconds(events, "gps", start, end)
+    running = on_seconds(events, "running", start, end)
+    ups = count_on(events, "running", start, end)
+    return {"start": start, "end": end, "sys_gps_s": gps, "sys_gps_share": gps / span,
+            "screen_s": on_seconds(events, "screen", start, end),
+            "running_s": running, "running_share": running / span,
+            "running_ups": ups, "running_ups_per_h": ups / (span / 3600)}
+
+
+def _local_time(text: str, year: int) -> datetime:
+    """--window 값 "MM-DD HH:MM"(폰 현지 시각, 연도는 --year)."""
+    return datetime.strptime(f"{year}-{text}", "%Y-%m-%d %H:%M")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m analysis.gps_check", description=__doc__.splitlines()[0])
     ap.add_argument("dump", help="adb shell dumpsys batterystats 출력 파일")
@@ -125,6 +151,8 @@ def main(argv=None) -> int:
     ap.add_argument("--data-dir", default="data/sessions")
     ap.add_argument("--year", type=int, default=datetime.now().year)
     ap.add_argument("--utc-offset", type=float, default=9.0, help="폰 현지 시각과 UTC의 차이(시간)")
+    ap.add_argument("--window", nargs=2, metavar=("START", "END"),
+                    help='세션 대신 이 구간만 본다. 폰 현지 시각 "MM-DD HH:MM" 둘(무기록·Doze 강제처럼 세션이 없는 구간용)')
     args = ap.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")
     lines = Path(args.dump).read_text(encoding="utf-8-sig", errors="replace").splitlines()
@@ -133,6 +161,19 @@ def main(argv=None) -> int:
         print("Battery History에서 GPS·화면·CPU 기록을 찾지 못했습니다.")
         return 1
     print(f"기록 범위: {events[0][0]:%m-%d %H:%M} ~ {events[-1][0]:%m-%d %H:%M}")
+    if args.window:
+        try:
+            start, end = (_local_time(x, args.year) for x in args.window)
+        except ValueError:
+            ap.error('--window는 "MM-DD HH:MM" 형식의 시각 둘이어야 합니다(예: --window "11-21 10:00" "11-21 11:00")')
+        w = check_window(events, start, end)
+        label = f"구간 {start:%m-%d %H:%M} ~ {end:%m-%d %H:%M}"
+        if w is None:
+            print(f"{label}: 알 수 없음(끝이 시작보다 늦지 않거나 덤프의 기록이 이 구간을 다 덮지 않음)")
+            return 1
+        print(f"{label}: 시스템 GPS {w['sys_gps_share']:.0%} ({w['sys_gps_s']:.0f}초), 화면 {w['screen_s']:.0f}초, "
+              f"CPU 가동 {w['running_share']:.0%} (+running {w['running_ups']}회, 시간당 {w['running_ups_per_h']:.0f}회)")
+        return 0
     for s in load_sessions(Path(args.sessions)):
         if s["use"] != "battery":
             continue
