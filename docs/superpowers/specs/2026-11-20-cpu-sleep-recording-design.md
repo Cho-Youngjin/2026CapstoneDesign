@@ -70,7 +70,7 @@
 - **`cpuModeOf(RecordingConfig)`** — 정답 기록·가속도 감지기·여행은 `awake`, 나머지 정책 실행 모드는 `sleep`.
   `initRecordingService(keepCpuAwake:)`가 `allowWakeLock`을 이 값으로 정한다.
 - **`AlarmWakeScheduler implements WakeScheduler`** — 시각순 큐(같은 시각이면 예약 순서, 재생기와 같은 규칙).
-  - `nextAtMs`, `takeDue(nowMs)`를 둔다. 가장 이른 시각이 바뀌면 알려 다시 걸게 한다.
+  - `nextAtMs`, `takeDue(nowMs)`·`takeNextDue(nowMs)`(만기된 것을 하나씩)를 둔다. 가장 이른 시각이 바뀌면 알려 다시 걸게 한다.
   - 5초보다 가까운 예약은 AlarmManager가 5초로 밀어내므로, `footstep:short`를 잡고 Dart Timer로 처리한다.
 - **`StepStatusSynth`** — 걸음 감지 이벤트 시각으로 pedometer와 같은 status 행(walking/stopped)을 만든다.
   - 두 번째 걸음부터 walking, 마지막 걸음 + 2초에 stopped(pedometer와 같은 규칙). 타이머 없이 `advance(nowMs)`로 낸다.
@@ -90,7 +90,8 @@
    1. 걸음 이벤트를 시각순으로 synth에 넣고 `runner.addOsStep`. 정책은 이벤트 시각으로 판단한다. 예산을 넘으면
       `RequestFix` → `HoldingLocationPort`가 `footstep:fix`를 잡는다.
    2. `synth.advance(T)`.
-   3. 만기된 `WakeAt`을 실행한다. wakeups.csv의 지연은 실제 깬 시각 기준이다.
+   3. 만기된 `WakeAt`을 실행한다. 재생기처럼 `takeNextDue`로 하나씩 꺼내 부른다(앞 콜백이 취소한 예약은 부르지 않고,
+      지금 시각에 새로 건 만기 예약은 이번 깸에서 부른다). wakeups.csv의 지연은 실제 깬 시각 기준이다.
    4. `advanceDetectorClock()`.
    5. 마지막 배터리 기록 뒤 30초가 지났으면 배터리를 읽는다.
    6. wakes.csv에 한 줄 쓰고 flush한다.
@@ -125,7 +126,8 @@ D의 정확도를 폰과 같은 조건에서 내려고, 재생기에 선택 옵�
 - **알람 걸기 실패(도중):** `footstep:fallback` wakelock(최대 3시간)을 잡아 깨움 체제처럼 돌리고 meta에 `fallback awake`를
   남긴다. 이 회차는 비교에서 뺀다.
 - **Dart 예외:** 기록하고 `finally`에서 다시 걸고 응답한다.
-- **종료:** `disarm`, `stopSteps`, `releaseAll`. 모든 wakelock에 타임아웃이 있어 놓치더라도 오래 붙잡지 않는다.
+- **종료:** `disarm` → 걸음 센서 `drainSteps`(남은 걸음을 실행기에 넘긴다. `stopSteps`가 버퍼를 비우기 전에 꺼내야 마지막 걸음을
+  잃지 않는다) → `stopSteps` → `releaseAll` → `unregister`. 모든 wakelock에 타임아웃이 있어 놓치더라도 오래 붙잡지 않는다.
 - **시스템이 서비스를 다시 띄움:** 다시 등록한다. 남아 있던 알람은 깨우기만 하고 아무 일도 하지 않는다. 기존
   'restarted by system' 제외 규칙이 그대로 적용된다.
 - **flush 시간 초과:** 그대로 진행하고 wakes.csv에 남긴다.
@@ -167,7 +169,7 @@ adb shell dumpsys deviceidle whitelist                # 앱이 배터리 최적�
 adb shell dumpsys sensorservice                       # 걸음 센서 wakeUp·FIFO, 종료 뒤 등록이 남지 않았는지
 adb shell dumpsys alarm                               # 다음 알람, 깨운 횟수
 adb shell dumpsys power                               # 잡고 있는 wakelock
-adb shell dumpsys batterystats > research/data/batterystats-YYYYMMDD.txt
+adb shell dumpsys batterystats > research/data/batterystats-YYYYMMDD-HHMM.txt   # 회차마다 이름이 달라야 덮어쓰지 않는다
 ```
 
 **통과 기준(batterystats).**
