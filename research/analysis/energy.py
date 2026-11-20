@@ -81,22 +81,28 @@ def gps_usage(actions: pd.DataFrame, fixes: pd.DataFrame, t0_ms: int, t1_ms: int
 
 def read_actions(run_dir: Path) -> pd.DataFrame | None:
     """actions.csv의 t_ms·action. 파일이 없거나 행이 없으면 None — 모든 정책은 시작할 때 할 일을 하나 이상 내므로
-    빈 파일은 '할 일 없음'이 아니라 기록이 없는 것이다."""
+    빈 파일은 '할 일 없음'이 아니라 기록이 없는 것이다. 두 열 중 하나가 빠진 예전 파일도 기록이 없는 것으로 본다
+    (usecols에 없는 열을 적으면 pandas가 오류를 내므로 있는 열만 읽고 확인한다)."""
     path = Path(run_dir) / "actions.csv"
     if not path.exists() or path.stat().st_size == 0:
         return None
-    a = pd.read_csv(path, usecols=["t_ms", "action"], dtype={"action": str})
+    a = pd.read_csv(path, usecols=lambda c: c in ("t_ms", "action"), dtype={"action": str})
+    if not {"t_ms", "action"} <= set(a.columns):
+        return None
     a["t_ms"] = pd.to_numeric(a["t_ms"], errors="coerce")
     a = a.dropna(subset=["t_ms"]).astype({"t_ms": "int64"})
     return a if len(a) else None
 
 
 def read_fix_kinds(run_dir: Path) -> pd.DataFrame:
-    """fixes.csv의 t_ms·kind만 읽는다(좌표 열은 읽지 않는다). 파일이 없으면 빈 표."""
+    """fixes.csv의 t_ms·kind만 읽는다(좌표 열은 읽지 않는다). 파일이 없거나 두 열 중 하나가 빠진 예전 파일이면 빈 표."""
     path = Path(run_dir) / "fixes.csv"
+    empty = pd.DataFrame({"t_ms": pd.Series(dtype="int64"), "kind": pd.Series(dtype=str)})
     if not path.exists() or path.stat().st_size == 0:
-        return pd.DataFrame({"t_ms": pd.Series(dtype="int64"), "kind": pd.Series(dtype=str)})
-    f = pd.read_csv(path, usecols=["t_ms", "kind"], dtype={"kind": str})
+        return empty
+    f = pd.read_csv(path, usecols=lambda c: c in ("t_ms", "kind"), dtype={"kind": str})
+    if not {"t_ms", "kind"} <= set(f.columns):
+        return empty
     f["t_ms"] = pd.to_numeric(f["t_ms"], errors="coerce")
     return f.dropna(subset=["t_ms"]).astype({"t_ms": "int64"})
 

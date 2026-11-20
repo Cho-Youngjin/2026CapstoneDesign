@@ -116,6 +116,27 @@ def test_phone_features_need_actions(tmp_path):
     assert phone_features(d) is None
 
 
+def test_legacy_csv_missing_a_column_counts_as_no_data(tmp_path):
+    from analysis.energy import read_actions, read_fix_kinds
+    out = tmp_path / "legacy"
+    write_csv(out / "actions.csv", ["t_ms", "args"], [[T0, ""]])               # action 열이 없는 예전 파일
+    write_csv(out / "fixes.csv", ["t_ms", "lat", "lng"], [[T0, 0, 0]])          # kind 열이 없는 예전 파일
+    assert read_actions(out) is None
+    kinds = read_fix_kinds(out)
+    assert kinds.empty and list(kinds.columns) == ["t_ms", "kind"]
+    summary = {"start_ms": T0, "end_ms": T0 + H}
+    assert replay_features(out, summary, "fixed_30s", "os") is None            # 죽지 않고 '기록 없음'이다
+    # actions.csv는 온전하고 fixes.csv만 kind가 없으면 요청 수는 세고, 응답을 못 찾았으니 대기는 제한 시간(15초)이다
+    write_csv(out / "actions.csv", ["t_ms", "action", "args"], [[T0, "request_fix", ""]])
+    f = replay_features(out, summary, "fixed_30s", "os")
+    assert f["requests"] == 1 and f["req_duration_s"] == pytest.approx(15.0)
+    # 폰 회차도 같다: actions.csv의 열이 빠졌으면 None
+    d = _policy_session(tmp_path, "p", {"policyId": "continuous_10m", "detectorId": "os"}, [(T0, "start_continuous")], [])
+    assert phone_features(d) is not None
+    write_csv(d / "actions.csv", ["t_ms", "args"], [[T0, ""]])
+    assert phone_features(d) is None
+
+
 def test_replay_features_cover_the_whole_session(tmp_path):
     out = tmp_path / "replay"
     write_csv(out / "actions.csv", ["t_ms", "action", "args"],
