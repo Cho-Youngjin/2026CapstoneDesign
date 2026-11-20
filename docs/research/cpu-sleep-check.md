@@ -13,6 +13,7 @@
 - 통제 조건은 `collection-plan.md`와 같다: 블루투스 끔, Wi-Fi 켬(고정), 다른 앱 종료, 충전기 분리, 시작 배터리 80~90%, 측정 중 화면 끔.
 - **측정 회차 동안에는 USB를 뽑는다.** USB를 꽂으면 폰이 충전돼 `battery.csv`의 전하량·mAh/h가 틀어진다. 그래서 측정 중에는 adb 명령을 쓰지 않고, 도중 점검(1-2)은 측정이 아닌 별도 점검 회차에서만 한다.
 - 명령은 PowerShell에서 실행한다(Git Bash면 `/sdcard` 경로가 바뀌므로 앞에 `MSYS_NO_PATHCONV=1`을 붙인다). 덤프는 `research/data/`에 둔다(커밋하지 않는다).
+- 명령을 실행할 폴더: 1-1·1-2·Doze 강제의 `adb` 명령은 **저장소 루트**에서 실행한다(덤프 경로가 `research\data\…`다). '분석 명령'만 `research/`에서 돌고, 그 블록은 끝에서 저장소 루트로 돌아온다.
 - 덤프 파일 이름은 모두 `-YYYYMMDD-HHMM`(덤프를 뜬 시각)으로 맺는다. 주말에 회차가 여럿이고 회차마다 `batterystats --reset`을 하므로, 같은 날 이름이 같으면 앞 회차의 덤프를 덮어쓴다.
 
 ## 1. 회차마다
@@ -31,9 +32,10 @@ adb shell dumpsys batterystats --reset
 
 - 시작하자마자 알림이 사라지면 시작 전 점검에 걸린 것이다. 세션 폴더 `meta.json`의 errors에서 `start failed: Bad state: 수면 체제 시작 전 점검 실패: …`를 보고 고친 뒤 다시 한다. 걸리는 것은 정확 알람 불가, 배터리 최적화 제외 아님, 걸음 센서(누적·감지) 없음 셋이다.
 
-끝나면 앱에서 [기록 종료]를 눌러 측정을 끝낸 **뒤에** USB를 꽂고 덤프를 뜬다:
+끝나면 앱에서 [기록 종료]를 눌러 측정을 끝낸 **뒤에** USB를 꽂고 덤프를 뜬다(저장소 루트에서):
 
 ```powershell
+# 저장소 루트에서 실행한다(research\data\는 루트 기준 경로다).
 adb shell dumpsys sensorservice > research\data\sensorservice-YYYYMMDD-HHMM.txt   # 걸음 센서 wakeUp·FIFO, 종료 뒤 등록이 남지 않았는지
 adb shell dumpsys alarm > research\data\alarm-YYYYMMDD-HHMM.txt                   # 남은 알람, 깨운 횟수
 adb shell dumpsys power > research\data\power-YYYYMMDD-HHMM.txt                   # 남은 wakelock
@@ -71,16 +73,18 @@ adb shell dumpsys alarm | Select-String -Context 0,3 "com.travelfootsteps.WAKE" 
 
 ### 분석 명령
 
-`gps_check`는 `research/` 폴더에서 돌린다(저장소 루트에서는 `No module named analysis`로 실패한다. `sessions.yaml`·`data/sessions`도 그 폴더 기준이다).
+`gps_check`는 `research/` 폴더에서 돌린다(저장소 루트에서는 `No module named analysis`로 실패한다. `sessions.yaml`·`data/sessions`도 그 폴더 기준이다). 아래 블록은 저장소 루트에서 시작해 `research/`로 들어갔다가, 끝에서 루트로 돌아온다 — 안의 `data\…` 경로는 `research/` 기준이다.
 
 ```powershell
-Set-Location research
+Push-Location research      # 저장소 루트에서 research/로 들어간다
 
 # 세션이 있는 회차: sessions.yaml에 use: battery로 등록한 뒤. 회차마다 시스템 GPS·CPU 가동·+running을 낸다.
 .\.venv\Scripts\python.exe -m analysis.gps_check data\batterystats-YYYYMMDD-HHMM.txt
 
 # 세션이 없는 구간(무기록, Doze 강제): 폰 현지 시각 "MM-DD HH:MM" 둘을 큰따옴표로 준다.
 .\.venv\Scripts\python.exe -m analysis.gps_check data\batterystats-YYYYMMDD-HHMM.txt --window "11-21 10:05" "11-21 10:55"
+
+Pop-Location                # 저장소 루트로 돌아온다(다음 회차의 1-1 덤프 경로가 루트 기준이다)
 ```
 
 - `--window`는 그 구간만 보고 시스템 GPS 비율·화면 초·CPU 가동 비율·+running 횟수와 시간당 횟수를 낸다. 출력 첫 줄 `기록 범위`가 덤프가 덮는 시각이다. 구간은 그 **안쪽**으로 잡는다(양 끝이 기록 범위를 벗어나면 `알 수 없음`이 나온다. 0%로 보이지 않는다. 시각을 분 단위로 쓰므로 기록 범위의 첫·끝 분도 벗어난 것으로 나올 수 있다). `--reset` 직후부터 덤프까지가 기록 범위이므로 시작·끝에서 1~2분씩 안쪽으로 줄여 준다.
@@ -119,7 +123,7 @@ adb shell dumpsys battery reset
 # 앱에서 [기록 종료], 1-1의 종료 뒤 덤프(batterystats 포함)
 ```
 
-**4. 분석.** 세션을 `sessions.yaml`에 `use: battery`로 등록하고(체제는 meta에서 읽으므로 따로 적지 않는다) 위 '분석 명령'으로 `analysis.gps_check`를, `python -m analysis.run`으로 요약을 본다. `battery_runs.csv`의 `regime`이 `sleep`인지 확인한다.
+**4. 분석.** 세션을 `sessions.yaml`에 `use: battery`로 등록하고(체제는 meta에서 읽으므로 따로 적지 않는다) 위 '분석 명령'으로 `analysis.gps_check`를, 같은 `research/` 폴더에서 `.\.venv\Scripts\python.exe -m analysis.run`으로 요약을 본다. `battery_runs.csv`의 `regime`이 `sleep`인지 확인한다.
 
 ## 4. 판정
 
