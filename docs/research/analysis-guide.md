@@ -135,5 +135,23 @@ cd research
   `reason = unidentified:<항>`). 가속도 감지기 설정은 수면 체제 모델로 추정하지 않는다(`awake_only`).
 - 검증: `energy_runs.csv`의 `loo_predicted`(그 회차를 빼고 맞춘 모델의 예측)와 `energy_lomo.csv`(방식 하나를 통째로 빼고 맞힌 결과).
   발표에서 모델 오차로 말할 숫자는 LOMO다.
-- `energy_policy.csv`의 `est_*`는 추정, `measured_*`는 같은 이름의 실측이다. 그림 6은 추정을 빈 점·점선, 실측을 찬 점으로 그린다(`energy_summary.json`의 `weak`이면 제목에 경고를 붙인다).
+- `energy_policy.csv`의 `est_*`는 추정, `measured_*`는 같은 이름의 실측이다. 그림 6은 추정을 빈 점·점선, 실측을 찬 점으로 그린다(`energy_summary.json`의 `weak`이면 제목에 경고를 붙인다). `measured_n`은 배터리 요약(`battery_summary.csv`)의 회차 수라 `min_hours`보다 짧은 회차도 세어져 있을 수 있다 — 모델이 맞추기에 쓴 회차 수와 다를 수 있다(쓴 회차는 `energy_runs.csv`의 `used`).
 - 수면 체제 회차가 없으면 `energy_summary.json`의 `status`가 `no_runs`이고 추정은 모두 `no_fit`이다. 그림 6은 그리지 않는다.
+
+### 10-1. 계수가 믿을 만한지 읽는 법 (`condition`·`flags`)
+
+회차가 적으면 두 항의 값이 거의 같이 움직여서, 합은 맞아도 항마다 얼마인지는 가려낼 수 없는 경우가 생긴다(예: 요청 수가 60회·61회뿐인 두 회차로 '측위 1회 비용'과 '걸음 센서 비용'을 가르면 측위 0·걸음 센서 20 같은 엉터리가 나온다). 그래서 맞춘 뒤에 아래를 표시한다. 항을 빼지는 않는다 — 수면 체제 자료를 보기 전에 정한 기준이다.
+
+- **`energy_fit.csv`의 `condition`**: 맞춘 항들의 설계 행렬(열을 단위 길이로 맞춘 것)의 조건수다. 클수록 항들이 서로 겹친다. 상수항만 맞췄으면 1이다. 맞춘 항(`status = fitted`)에 같은 값이 들어가고, 못 맞춘 항은 비어 있다.
+- **`energy_fit.csv`의 `flags`**: 맞춘 항에 붙는 표시를 ` · `로 잇는다.
+  - `weak`: 조건수가 30을 넘는다. 맞춘 항 전체에 붙는다. **항별 분할(측위 1회 비용 대 걸음 센서 비용 등)을 믿지 말고, 합계(재생 설정의 추정 시간당 mAh)만 참고한다.** 발표에서 항 하나의 값을 말하지 않는다.
+  - `at_bound`: 계수가 0에 걸렸다(계수는 0 이상으로 제한한다). 그 항의 근거가 없다는 신호다 — 0이라는 값을 '비용이 없다'로 읽지 않는다.
+- **`energy_summary.json`**: `condition`(조건수, 모델이 없으면 null), `weak`(true/false), `at_bound`(0에 걸린 항 목록)가 위와 같은 뜻이다. 콘솔의 `[energy]` 줄에도 `주의`로 나온다.
+- **`energy_summary.json`의 LOO·LOMO 오차**: `loo_*`는 회차 하나씩 빼고 맞힌 오차, `lomo_*`는 방식 하나를 통째로 빼고 맞힌 오차다. `*_n`은 예측을 낸 수, `*_total`은 전체 수(차이가 크면 모델이 못 맞히는 회차·방식이 많다), `*_mae`는 평균 절대 오차(mAh/h), `*_mean_abs_rel`은 평균 절대 상대 오차(0.1 = 10%)다. **'재지 않은 방식도 추정할 수 있다'는 주장은 LOMO 값(`lomo_mae`·`lomo_mean_abs_rel`·`lomo_n`)에 기댄다** — LOO는 같은 방식의 다른 회차가 남아 있어 더 후하다. LOMO는 방식마다 한 번씩 세므로 방식이 몇 개 안 되면 숫자가 거칠다. 예측을 낸 방식이 없으면 값은 null이다.
+- **`energy_policy.csv`의 `interval_reason`**: 95% 구간(`est_lo`·`est_hi`)이 비었을 때 그 이유다. 구간이 있으면 비어 있다. 구간이 없는 것과 구간이 좁은 것은 다르므로 `est_lo`가 비면 먼저 이 열을 본다.
+  - `no_bootstrap`: 부트스트랩 모델이 없다(`energy.bootstrap`을 0으로 했거나 맞출 회차가 없다).
+  - `unstable`: 부트스트랩 모델의 절반 미만이 그 설정을 추정했다. 구간을 믿을 수 없다.
+  - 그 밖의 값(`unidentified:<항>`·`awake_only`·`no_fit`·`no_features`)은 점 추정 자체를 못 낸 이유(`reason`)와 같다.
+  - 그림 6은 구간이 없는 추정을 빈 마름모로 그리고 범례에 '구간 없음'을 적는다(폭 0짜리 막대는 좁은 구간처럼 보이기 때문이다).
+- 구간은 회차·세션을 다시 뽑은 변동만 담는다. `energy_paired.csv`의 구간은 세션 변동만이고 계수의 불확실성은 들어 있지 않다.
+- 값이 빠진 행: `energy_estimates.csv`의 `reason = no_features`는 그 재생의 특징값을 세지 못한 것이다(0으로 채워 추정하지 않는다). `energy_runs.csv`의 `why_not`에는 `no_rate`(시간당 mAh가 없거나 무한대)·`bad_hours`(시간이 무한대)도 나온다. 폰 회차의 특징값을 못 세면 `skipped.csv`에 `what = energy` 줄이 남는다(`battery_runs.csv` 행은 그대로다).
