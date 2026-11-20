@@ -71,6 +71,32 @@ def test_budget_calibration_keeps_pairs_at_the_limits():
     assert c["pairs"] == 1 and c["ratio_median"] == pytest.approx((20 + 45) / 50)
 
 
+def _battery(*readings):
+    """(초, 잔량 %) — battery.csv에서 읽은 잔량(재생기가 정책에 넘기는 값)."""
+    return pd.DataFrame([{"t_ms": T0 + sec * 1000, "level_pct": pct} for sec, pct in readings])
+
+
+def test_budget_calibration_uses_the_doubled_budget_under_low_battery():
+    # 배터리 20% 미만이면 정책이 E를 2배로 쓴다: 오차 5m + 90m는 E 50의 1.9가 아니라 실제 예산 100의 0.95다
+    pair = _pair(b={"north": 90})
+    assert budget_calibration(pair, 50.0)["ratio_median"] == pytest.approx(1.9, abs=1e-3)
+    low = budget_calibration(pair, 50.0, _battery((-60, 19)))
+    assert low["pairs"] == 1 and low["ratio_median"] == pytest.approx(0.95, abs=1e-3) and low["exceed_rate"] == 0
+    # 20%는 낮은 배터리가 아니다(정책은 '20 미만'), 쌍 뒤의 읽기는 이 쌍의 예산을 바꾸지 않는다
+    assert budget_calibration(pair, 50.0, _battery((-60, 20), (40, 19)))["ratio_median"] == pytest.approx(1.9, abs=1e-3)
+    # 쌍 사이에 20% 경계를 넘으면 어느 예산으로 쟀는지 모른다 — 그 쌍은 뺀다
+    assert budget_calibration(pair, 50.0, _battery((-60, 21), (20, 19)))["pairs"] == 0
+    assert budget_calibration(pair, 50.0, _battery((-60, 19), (20, 20)))["pairs"] == 0
+    # 경계를 넘지 않는 잔량 변화는 상관없다
+    assert budget_calibration(pair, 50.0, _battery((-60, 19), (20, 18)))["ratio_median"] == pytest.approx(0.95, abs=1e-3)
+
+
+def test_stride_row_passes_battery_levels_to_the_budget_fit():
+    pair = _pair(b={"north": 90})
+    row = stride_row(pair, {"total_fixes": 2}, {"e_m": "50"}, _battery((-60, 10)))
+    assert row["e_m"] == 50.0 and row["ratio_median"] == pytest.approx(0.95, abs=1e-3)
+
+
 def test_stride_row_reads_learned_stride_from_policy_stats():
     f = _fixes([(0, 0, 5, 0, "walking", "single"), (40, 40, 5, 60, "walking", "single")])
     learn = stride_row(f, {"total_fixes": 2, "policy_stats": {"stride_learned_m": 0.68, "stride_samples": 9}},
@@ -101,6 +127,25 @@ def test_choose_quantile_follows_the_pilot_rule_only():
     none = choose_quantile(pd.DataFrame(columns=["session", "use", "run", "pairs", "exceed_rate"]),
                            "fixed", "learn", "learn q9")
     assert none["chosen_run"] == "learn" and "견주지 못했다" in none["reason"]
+
+
+def test_choose_quantile_compares_only_pilot_sessions_with_both_runs():
+    # p2는 학습판 재생이, p3는 고정판 재생이 실패해 행이 없다. 두 판을 다른 세션 묶음으로 모으면 학습판 쪽에만 p3(0.9)가
+    # 들어가 초과율이 0.57로 부풀어 분위수 0.9판을 고른다 — 두 판이 다 있는 p1만 견주면 0.20 대 0.24다.
+    rows = pd.DataFrame([{"session": s, "use": "pilot", "run": r, "pairs": 10, "exceed_rate": e}
+                         for s, r, e in [("p1", "fixed", 0.20), ("p1", "learn", 0.24),
+                                         ("p2", "fixed", 0.20), ("p3", "learn", 0.90)]])
+    out = choose_quantile(rows, "fixed", "learn", "learn q9")
+    assert out["chosen_run"] == "learn" and out["decided_by"] == "rule"
+    assert out["pilot_sessions"] == ["p1"] and out["pilot_sessions_unmatched"] == ["p2", "p3"]
+    assert out["pilot_pairs_fixed"] == 10 and out["pilot_pairs_learn"] == 10
+    assert "p2" in out["reason"] and "p3" in out["reason"]
+    # 두 판이 다 있는 세션이 없으면 견주지 못한 것이다
+    alone = choose_quantile(rows[rows["session"] != "p1"], "fixed", "learn", "learn q9")
+    assert alone["decided_by"] == "no_comparison" and alone["pilot_sessions"] == []
+    assert alone["pilot_sessions_unmatched"] == ["p2", "p3"]
+    # 모두 짝이 맞으면 뺀 세션이 없다
+    assert choose_quantile(_rows(0.20, 0.24), "fixed", "learn", "learn q9")["pilot_sessions_unmatched"] == []
 
 
 def test_choose_quantile_says_whether_the_rule_or_the_default_decided():

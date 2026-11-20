@@ -22,7 +22,7 @@ from .config import Experiment, load_experiment, load_sessions
 from . import energy_model
 from .energy import phone_features, replay_features
 from .energy_report import energy_tables
-from .stride import STRIDE_COLS, choose_quantile, stride_row
+from .stride import STRIDE_COLS, battery_levels, choose_quantile, stride_row
 from .path_metrics import local_straight, path_metrics
 from .reconstruct import ReconstructClient, ReconstructError, ServerUnavailable, read_fixes
 from .replay import CliError, DartCli
@@ -200,10 +200,10 @@ def run_experiment(exp: Experiment, cli: DartCli, client: ReconstructClient | No
                 energy_replay.append({**{k: run_info[k] for k in ("session", "use", "run", "policy", "detector",
                                                                   "params", "ttff")}, **feats})
             if exp.stride is not None and spec.policy == "step_budget":
-                # 경로 지표와 따로 잡는다(이 행 하나가 실패해도 경로 지표는 낸다).
+                # 경로 지표와 따로 잡는다(이 행 하나가 실패해도 경로 지표는 낸다). 잔량은 낮은 배터리 구간의 키운 E에 쓴다.
                 try:
                     stride_rows.append({**{k: run_info[k] for k in ("session", "use", "run", "detector", "ttff")},
-                                        **stride_row(fixes, summary, dict(spec.params))})
+                                        **stride_row(fixes, summary, dict(spec.params), battery_levels(sdir))})
                 except SESSION_ERRORS as e:
                     skipped.append({"session": s["id"], "what": f"{spec.label} / stride",
                                     "reason": f"{type(e).__name__}: {e}"})
