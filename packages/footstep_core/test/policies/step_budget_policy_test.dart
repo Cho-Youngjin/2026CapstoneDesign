@@ -801,8 +801,10 @@ void main() {
     const mPerDeg = 6371008.8 * math.pi / 180;
 
     /// 북쪽으로 [legM]m씩 [steps]걸음마다 예산 측위를 받는 보행 구간 [legs]개(구간마다 61초). [stillInside]면 구간
-    /// 중간에 감지기 정지가 한 번 끼어 그 구간은 '줄곧 보행'이 아니다. 마지막 측위를 돌려준다.
-    Fix walkLegs(StepBudgetPolicy p, Fix from, int legs, {double legM = 48, int steps = 80, bool stillInside = false}) {
+    /// 중간에 감지기 정지가 한 번 끼어 그 구간은 '줄곧 보행'이 아니다. [failedLegs]에 든 구간(0부터)은 첫 측위가
+    /// 실패해 30초 뒤 다시 시도한 응답을 받는다(걸음은 그대로 이어진다). 마지막 측위를 돌려준다.
+    Fix walkLegs(StepBudgetPolicy p, Fix from, int legs,
+        {double legM = 48, int steps = 80, bool stillInside = false, Set<int> failedLegs = const {}}) {
       var last = from;
       for (var k = 0; k < legs; k++) {
         final t = last.tMs + 60000;
@@ -811,11 +813,26 @@ void main() {
           p.onEvent(step(t - 20000, StepState.walking), at(t - 20000, last));
         }
         expect(p.onEvent(step(t, StepState.walking, steps), at(t, last)), [const RequestFix()]);
-        final f = fixAt(t + 1000, dLat: (last.lat - 37.5) + legM / mPerDeg);
-        p.onEvent(ok(f), at(t + 1000, f));
+        var fixMs = t + 1000;
+        if (failedLegs.contains(k)) {
+          final retry = p.onEvent(failed(t + 1000), at(t + 1000, last)).single as WakeAt;
+          expect(p.onEvent(wake(retry.tMs, retry.tag), at(retry.tMs, last)), [const RequestFix()]);
+          fixMs = retry.tMs + 1000;
+        }
+        final f = fixAt(fixMs, dLat: (last.lat - 37.5) + legM / mPerDeg);
+        p.onEvent(ok(f), at(fixMs, f));
         last = f;
       }
       return last;
+    }
+
+    /// 보행 중 [steps]걸음 뒤의 예산 측위로, 마지막 측위에서 북쪽 [distM]m 떨어진 위치를 받는다(61초 뒤). 새 측위와
+    /// 그 응답에 낸 할 일을 돌려준다.
+    (Fix, List<PolicyAction>) legTo(StepBudgetPolicy p, Fix last, double distM, int steps) {
+      final t = last.tMs + 60000;
+      expect(p.onEvent(step(t, StepState.walking, steps), at(t, last)), [const RequestFix()]);
+      final f = fixAt(t + 1000, dLat: (last.lat - 37.5) + distM / mPerDeg);
+      return (f, p.onEvent(ok(f), at(t + 1000, f)));
     }
 
     test('끄면 파라미터·통계가 이전과 같고, 켜면 stride_learn·stride_q를 남긴다', () {
@@ -854,6 +871,45 @@ void main() {
       walkLegs(p, f0, 7);
       p.onStart(at(900000));
       expect(p.stats, {'stride_learned_m': 0.75, 'stride_samples': 0});
+    });
+
+    test('걸음으로 설명되지 않는 이동(탈것) 판정은 배운 보폭이 아니라 고정 보폭을 쓴다', () {
+      final (p, f0) = started(StepBudgetPolicy(firstCheckMs: fiveMin, strideLearn: true));
+      p.onEvent(step(2000, StepState.walking), at(2000, f0));
+      final last = walkLegs(p, f0, 7);
+      expect(p.stats['stride_learned_m'] as double, closeTo(0.6, 1e-9));
+      // 80걸음에 105m: 배운 0.6m로 셈하면 105 - 48 = 57 > E(50)이라 탈것이지만, 고정 0.75m로는 105 - 60 = 45라 걸음으로
+      // 설명된다. 예산 규칙 하나만 학습이 바꾼다 — 탈것 판정까지 따라가면 이 걸음이 탈것으로 바뀐다.
+      final (_, actions) = legTo(p, last, 105, 80);
+      expect(actions, isEmpty);
+      expect(p.stateLabel, 'walking');
+    });
+
+    test('측위가 한 번 실패해도 보행 구간은 이어진다 — 실패는 표본을 끊지 않는다', () {
+      final (p, f0) = started(StepBudgetPolicy(firstCheckMs: fiveMin, strideLearn: true));
+      p.onEvent(step(2000, StepState.walking), at(2000, f0));
+      // 넷째 구간의 첫 측위가 실패해 30초 뒤 다시 잰다. 끊겼다면 그 측위에서 사슬을 다시 시작해 표본이 둘로 준다.
+      walkLegs(p, f0, 7, failedLegs: {3});
+      expect(p.stats['stride_samples'], 3);
+      expect(p.stats['stride_learned_m'] as double, closeTo(0.6, 1e-9));
+    });
+
+    test('측위로 탈것이 되면 그 구간은 줄곧 보행이 아니다 — 다시 걸어도 탈것 측위에서 사슬을 잇지 않는다', () {
+      final (p, f0) = started(StepBudgetPolicy(firstCheckMs: fiveMin, strideLearn: true));
+      p.onEvent(step(2000, StepState.walking), at(2000, f0));
+      final last = walkLegs(p, f0, 7);
+      expect(p.stats['stride_samples'], 3);
+      // 80걸음에 150m: 150 - 60 = 90 > E(50) — 걸음 없이 자리를 옮겼다. 학습기는 이 측위까지를 한 구간으로 받는다.
+      final (jump, _) = legTo(p, last, 150, 80);
+      expect(p.stateLabel, 'vehicle');
+      // 감지기가 보행으로 돌아와 100m·150걸음 뒤 측위를 받는다. 탈것 구간을 '줄곧 보행'으로 이었다면 마지막 좋은 측위부터
+      // 250m·230걸음(1.09m)이 표본으로 나왔을 것이다 — 이어지지 않으니 이 측위에서 새 사슬만 시작한다.
+      final t = jump.tMs + 60000;
+      expect(p.onEvent(step(t, StepState.walking, 150), at(t, jump)), [const RequestFix()]);
+      final g = fixAt(t + 1000, dLat: (jump.lat - 37.5) + 100 / mPerDeg);
+      p.onEvent(ok(g), at(t + 1000, g));
+      expect(p.stateLabel, 'walking');
+      expect(p.stats['stride_samples'], 3);
     });
   });
 }
