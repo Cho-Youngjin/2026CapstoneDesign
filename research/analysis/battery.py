@@ -61,8 +61,10 @@ def charge_rate(battery: pd.DataFrame, align_steps: bool = True) -> dict:
 
     이 기종은 전하량이 3.7mAh 계단으로 줄어든다. align_steps면 첫 계단이 바뀐 행 ~ 마지막 계단이 바뀐 행 사이로
     재 양자화 오차를 줄인다(device-check.md). 계단 변화가 두 번 미만이면 처음 ~ 끝 행으로 잰다.
+    t0_ms·t1_ms는 실제로 잰 구간의 양 끝 행 시각이다 — 배터리 추정 모델(energy.py)이 같은 구간에서 측위 사용량을 센다.
     """
-    out = {"rows": int(len(battery)), "hours": None, "mah_used": None, "mah_per_h": None, "aligned": False}
+    out = {"rows": int(len(battery)), "hours": None, "mah_used": None, "mah_per_h": None, "aligned": False,
+           "t0_ms": None, "t1_ms": None}
     if len(battery) < 2:
         return out
     t = battery["t_ms"].to_numpy(dtype="int64")
@@ -77,6 +79,7 @@ def charge_rate(battery: pd.DataFrame, align_steps: bool = True) -> dict:
     if hours <= 0:
         return out
     out["hours"] = hours
+    out["t0_ms"], out["t1_ms"] = int(t[i]), int(t[j])
     out["mah_used"] = (c[i] - c[j]) / 1000
     # 전하량이 오히려 늘었으면(충전 등) 소모율이 아니므로 음수 대신 None으로 둔다(요약에서 값 없는 회차로 빠진다).
     out["mah_per_h"] = out["mah_used"] / hours if out["mah_used"] >= 0 else None
@@ -160,6 +163,25 @@ def method_label(policy_id: str, detector_id: str | None = None, params: dict | 
     return label
 
 
+def read_battery(session_dir: Path) -> pd.DataFrame:
+    """세션 폴더의 battery.csv. 순간 전류를 못 재는 기종은 current_ua가 비어 있다. 전하량 지표는 전류 없이도 구할 수
+    있으니 전류 칸이 비었다고 행을 버리지 않는다(전류 지표는 current_rate가 빈 칸만 빼고 센다)."""
+    return read_csv(Path(session_dir) / "battery.csv", BATTERY_COLUMNS,
+                    ["t_ms", "charge_uah", "current_ua", "plugged"], required=["t_ms", "charge_uah", "plugged"])
+
+
+def measured_window(battery: pd.DataFrame, until_ms: int | None = None,
+                    align_steps: bool = True) -> tuple[int, int] | None:
+    """battery_run이 시간당 mAh를 잰 구간 [t0_ms, t1_ms] — until 자르기·가장 긴 충전기 분리 구간·계단 맞춤을 같은
+    순서로 한다. 잴 수 없으면(행 2개 미만, 시간 0) None."""
+    if until_ms is not None:
+        battery = battery[battery["t_ms"] <= until_ms].reset_index(drop=True)
+    rate = charge_rate(longest_unplugged(battery), align_steps)
+    if rate["t0_ms"] is None:
+        return None
+    return rate["t0_ms"], rate["t1_ms"]
+
+
 def battery_run(session_dir: Path, current_units: dict | None = None, align_steps: bool = True,
                 package: str = "com.travelfootsteps.app", until_ms: int | None = None,
                 still_until_ms: int | None = None) -> dict:
@@ -174,10 +196,7 @@ def battery_run(session_dir: Path, current_units: dict | None = None, align_step
     session_dir = Path(session_dir)
     meta = read_meta(session_dir)
     policy = meta.get("policy") or {}
-    battery = read_csv(session_dir / "battery.csv", BATTERY_COLUMNS, ["t_ms", "charge_uah", "current_ua", "plugged"],
-                      # 순간 전류를 못 재는 기종은 current_ua가 비어 있다. 전하량 지표는 전류 없이도 구할 수 있으니
-                      # 전류 칸이 비었다고 행을 버리지 않는다(전류 지표는 current_rate가 빈 칸만 빼고 센다).
-                      required=["t_ms", "charge_uah", "plugged"])
+    battery = read_battery(session_dir)
     full = battery
     if until_ms is not None:
         battery = battery[battery["t_ms"] <= until_ms].reset_index(drop=True)
