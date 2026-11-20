@@ -899,7 +899,7 @@ void main() {
       p.onEvent(step(2000, StepState.walking), at(2000, f0));
       final last = walkLegs(p, f0, 7);
       expect(p.stats['stride_samples'], 3);
-      // 80걸음에 150m: 150 - 60 = 90 > E(50) — 걸음 없이 자리를 옮겼다. 학습기는 이 측위까지를 한 구간으로 받는다.
+      // 80걸음에 150m: 150 - 60 = 90 > E(50) — 걸음 없이 자리를 옮겼다. 학습기는 이 구간을 보행으로 받지 않는다.
       final (jump, _) = legTo(p, last, 150, 80);
       expect(p.stateLabel, 'vehicle');
       // 감지기가 보행으로 돌아와 100m·150걸음 뒤 측위를 받는다. 탈것 구간을 '줄곧 보행'으로 이었다면 마지막 좋은 측위부터
@@ -910,6 +910,20 @@ void main() {
       p.onEvent(ok(g), at(t + 1000, g));
       expect(p.stateLabel, 'walking');
       expect(p.stats['stride_samples'], 3);
+    });
+
+    test('측위로 탈것이 되는 구간은 보폭 표본에 넣지 않는다 — 곧은 60m 뒤 112m(각 80걸음·61초)', () {
+      final (p, f0) = started(StepBudgetPolicy(firstCheckMs: fiveMin, strideLearn: true));
+      p.onEvent(step(2000, StepState.walking), at(2000, f0));
+      // 첫 구간은 시작 측위(상태 모름)부터라 사슬이 여기서 시작한다.
+      final (f1, _) = legTo(p, f0, 48, 80);
+      final (f2, _) = legTo(p, f1, 60, 80); // 60 - 80 × 0.75 = 0 ≤ E: 걸음으로 설명된다
+      // 112 - 60 = 52 > E(50): 탈것이다. 이 측위를 받기 전에 학습기에 넘기면 사슬(172m·160걸음·곧음 1·시속 5km)이
+      // 모든 거름을 지나 1.075m 표본이 된다 — 탈것으로 옮긴 거리가 걷는 보폭에 섞인다.
+      final (_, actions) = legTo(p, f2, 112, 80);
+      expect(actions.single, isA<WakeAt>().having((w) => w.tag, 'tag', startsWith('vehicle#')));
+      expect(p.stateLabel, 'vehicle');
+      expect(p.stats['stride_samples'], 0);
     });
   });
 }

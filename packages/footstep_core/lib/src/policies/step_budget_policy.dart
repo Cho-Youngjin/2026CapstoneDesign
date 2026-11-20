@@ -309,20 +309,29 @@ class StepBudgetPolicy implements CollectionPolicy, ReportsState, ReportsStats {
     _failures = 0;
     _retryUntilMs = null;
     _retryTag = null;
-    // 보폭 학습: 앞 측위부터 이 측위까지 줄곧 보행이었는지와 그사이 걸음 수를, 아래에서 상태가 바뀌기 전에 알린다.
-    _learner?.onFix(fix, steps: _stepsSinceFix, walkingOnly: _segmentWalking && _mode == _Mode.walking);
-    _segmentWalking = _mode == _Mode.walking;
     // 걸음 감지기는 위치를 알릴 때마다(실패는 빼고) 걸음 수를 0부터 다시 센다 — 실행기와 재생기 모두 FixResult를
     // 넘기기 직전에 onFix를 부른다. 그래서 기준 측위 뒤 걸음 수는 측위마다 여기서 이어 모은다.
     _stepsSinceRef += _stepsSinceFix;
-    _stepsSinceFix = 0;
     // 오차가 E(최대 50m)보다 큰 측위(GPS 튐)는 견주지도 기준이 되지도 않는다. 보행 중에도 1km 넘게 튀었다 돌아온다(실기기).
-    if (fix.accuracyM <= math.min(_budget, vehicleRefMaxAccuracyM)) {
-      final ref = _refFix;
-      final steps = _stepsSinceRef;
+    final isRef = fix.accuracyM <= math.min(_budget, vehicleRefMaxAccuracyM);
+    final ref = _refFix;
+    final steps = _stepsSinceRef;
+    final movedWithoutSteps =
+        isRef && ref != null && vehicleProbe && _mode != _Mode.vehicle && _movedWithoutSteps(ref, fix, steps);
+    // 보폭 학습: 앞 측위부터 이 측위까지 줄곧 보행이었는지와 그사이 걸음 수를, 아래에서 상태가 바뀌기 전에 알린다.
+    // 걸음으로 설명되지 않는 이동(탈것)으로 판정될 구간은 보행이 아니다 — 먼저 넘기면 탈것으로 옮긴 거리가 걷는 보폭
+    // 표본에 섞였다(곧은 60m 뒤 112m, 각 80걸음이면 1.075m 표본).
+    _learner?.onFix(
+      fix,
+      steps: _stepsSinceFix,
+      walkingOnly: _segmentWalking && _mode == _Mode.walking && !movedWithoutSteps,
+    );
+    _segmentWalking = _mode == _Mode.walking;
+    _stepsSinceFix = 0;
+    if (isRef) {
       _refFix = fix;
       _stepsSinceRef = 0;
-      if (ref != null && vehicleProbe && _mode != _Mode.vehicle && _movedWithoutSteps(ref, fix, steps)) {
+      if (movedWithoutSteps) {
         // 걸음 없이 자리를 옮겼다 — 걸음이 나오지 않는 탈것(버스·지하철)이다. 감지기가 정지·보행(0걸음)을 오가 머문
         // 곳을 거듭 새로 잡아도 놓치지 않게, 5분 확인을 기다리지 않고 측위마다 본다.
         return _becomeVehicle(_speedBetween(ref, fix), fix);
