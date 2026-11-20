@@ -106,16 +106,64 @@ def test_energy_block_is_optional_and_validated(tmp_path):
     assert load_experiment(cfg).stats["targets"] == []
 
 
+STRIDE_RUNS = """runs:
+  - {policy: step_budget, params: {e_m: 50, stride_learn: [false, true]}}
+  - {policy: step_budget, params: {e_m: 50, stride_learn: true, stride_q: 0.9}}
+"""
+FIXED = "step_budget[os] e_m=50 stride_learn=false"
+LEARN = "step_budget[os] e_m=50 stride_learn=true"
+Q9 = "step_budget[os] e_m=50 stride_learn=true stride_q=0.9"
+
+
+def _stride_cfg(tmp_path, stride: str):
+    cfg = tmp_path / "e.yaml"
+    cfg.write_text(f"plots: false\n{STRIDE_RUNS}stride: {stride}\n", encoding="utf-8")
+    return cfg
+
+
 def test_stride_block_is_optional_and_needs_three_runs(tmp_path):
     cfg = tmp_path / "e.yaml"
     cfg.write_text("plots: false\n", encoding="utf-8")
     assert load_experiment(cfg).stride is None          # 블록이 없으면 보폭 학습 표를 내지 않는다
-    cfg.write_text("stride: {fixed_run: a, learn_run: b, fallback_run: c}\n", encoding="utf-8")
-    assert load_experiment(cfg).stride == {"fixed_run": "a", "learn_run": "b", "fallback_run": "c",
+    cfg = _stride_cfg(tmp_path, f"{{fixed_run: '{FIXED}', learn_run: '{LEARN}', fallback_run: '{Q9}'}}")
+    assert load_experiment(cfg).stride == {"fixed_run": FIXED, "learn_run": LEARN, "fallback_run": Q9,
                                            "max_extra_exceed": 0.05}
-    cfg.write_text("stride: {fixed_run: a, learn_run: b}\n", encoding="utf-8")
-    with pytest.raises(ValueError):
-        load_experiment(cfg)
+    with pytest.raises(ValueError, match="fallback_run"):
+        load_experiment(_stride_cfg(tmp_path, f"{{fixed_run: '{FIXED}', learn_run: '{LEARN}'}}"))
+
+
+def test_stride_run_names_must_be_configured_runs(tmp_path):
+    # 이름이 runs에 없으면 pilot 규칙이 조용히 '견주지 못함'으로 빠지므로, 재생을 돌리기 전에 멈춘다
+    with pytest.raises(ValueError, match="no such run") as e:
+        load_experiment(_stride_cfg(tmp_path, f"{{fixed_run: '{FIXED}', learn_run: '{LEARN}', "
+                                              "fallback_run: 'no such run'}"))
+    assert "fallback_run" in str(e.value) and FIXED in str(e.value)      # 고칠 수 있게 있는 이름을 보여 준다
+    with pytest.raises(ValueError, match="fixed_run"):
+        load_experiment(_stride_cfg(tmp_path, f"{{fixed_run: 'step_budget[os] e_m=50', learn_run: '{LEARN}', "
+                                              f"fallback_run: '{Q9}'}}"))
+
+
+@pytest.mark.parametrize("block", ["[a, b, c]", "just a string", "3"])
+def test_stride_block_must_be_a_mapping(tmp_path, block):
+    with pytest.raises(ValueError, match="사전"):                          # AttributeError가 아니라 알아볼 오류
+        load_experiment(_stride_cfg(tmp_path, block))
+
+
+@pytest.mark.parametrize("value", ["-0.01", ".nan", ".inf", "abc", "[0.1]"])
+def test_stride_max_extra_exceed_must_be_finite_and_not_negative(tmp_path, value):
+    names = f"fixed_run: '{FIXED}', learn_run: '{LEARN}', fallback_run: '{Q9}'"
+    with pytest.raises(ValueError, match="max_extra_exceed"):
+        load_experiment(_stride_cfg(tmp_path, f"{{{names}, max_extra_exceed: {value}}}"))
+    assert load_experiment(_stride_cfg(tmp_path, f"{{{names}, max_extra_exceed: 0}}")).stride["max_extra_exceed"] == 0
+
+
+def test_stride_run_names_must_differ(tmp_path):
+    # 이름이 같으면 학습판 대 고정판을 자기 자신과 견주거나, 큰 분위수판이 학습판과 같아진다
+    for names in (f"fixed_run: '{LEARN}', learn_run: '{LEARN}', fallback_run: '{Q9}'",
+                  f"fixed_run: '{FIXED}', learn_run: '{LEARN}', fallback_run: '{LEARN}'",
+                  f"fixed_run: '{FIXED}', learn_run: '{FIXED}', fallback_run: '{FIXED}'"):
+        with pytest.raises(ValueError, match="서로 달라야"):
+            load_experiment(_stride_cfg(tmp_path, f"{{{names}}}"))
 
 
 def test_expand_runs_os_grid():

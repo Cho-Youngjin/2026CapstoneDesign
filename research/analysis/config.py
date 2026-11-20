@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import itertools
+import math
 import os
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -129,6 +130,7 @@ def load_experiment(path: Path, data_dir: Path | None = None, results_dir: Path 
     tune = c.get("tune") or {}
     st = c.get("stats") or {}
     ttff = c.get("ttff", 0)
+    runs = expand_runs(c.get("runs") or [], ttff)
     return Experiment(
         base=base,
         sessions_file=base / c.get("sessions", "sessions.yaml"),
@@ -137,7 +139,7 @@ def load_experiment(path: Path, data_dir: Path | None = None, results_dir: Path 
         package_dir=base / c.get("footstep_core", "../packages/footstep_core"),
         dart=c.get("dart"),
         uses=list(c.get("use", ["pilot", "eval"])),
-        runs=expand_runs(c.get("runs") or [], ttff),
+        runs=runs,
         step_detectors=list(c.get("step_detectors", ["os", "brajdic", "adaptive"])),
         truth_max_accuracy_m=float(truth.get("max_accuracy_m", 20)),
         truth_min_hop_m=float(truth.get("min_hop_m", 10)),
@@ -168,20 +170,41 @@ def load_experiment(path: Path, data_dir: Path | None = None, results_dir: Path 
                "seed": int(st.get("seed", 0))},
         plots=bool(c.get("plots", True)),
         energy=_energy(c.get("energy")),
-        stride=_stride(c.get("stride")),
+        stride=_stride(c.get("stride"), runs),
     )
 
 
-def _stride(s: dict | None) -> dict | None:
+STRIDE_RUN_KEYS = ("fixed_run", "learn_run", "fallback_run")
+
+
+def _stride(s: dict | None, runs: list[RunSpec]) -> dict | None:
     """개인 보폭 학습 평가 설정(2026-11-21 설계 5장). 블록이 없으면 None이라 stride_runs·stride_choice를 내지 않는다.
-    세 재생 이름(고정판·학습판·큰 분위수판)은 꼭 적는다 — 빠지면 무엇을 견줄지 몰라 멈춘다."""
+    세 재생 이름(고정판·학습판·큰 분위수판)은 꼭 적고 서로 달라야 하며, 모두 runs가 만드는 재생 이름이어야 한다 —
+    아니면 무엇을 견줄지 몰라 멈춘다(이름이 틀려 견줄 쌍이 없으면 pilot 규칙이 조용히 기본 학습판을 고르기 때문이다).
+    max_extra_exceed(허용하는 초과율 차이)는 0 이상의 유한한 수다."""
     if s is None:
         return None
-    missing = [k for k in ("fixed_run", "learn_run", "fallback_run") if not s.get(k)]
+    if not isinstance(s, dict):
+        raise ValueError(f"stride는 {', '.join(STRIDE_RUN_KEYS)}를 적은 사전이어야 합니다: {s!r}")
+    missing = [k for k in STRIDE_RUN_KEYS if not s.get(k)]
     if missing:
         raise ValueError(f"stride 블록에 {', '.join(missing)}가 없습니다")
-    return {"fixed_run": str(s["fixed_run"]), "learn_run": str(s["learn_run"]),
-            "fallback_run": str(s["fallback_run"]), "max_extra_exceed": float(s.get("max_extra_exceed", 0.05))}
+    names = {k: str(s[k]) for k in STRIDE_RUN_KEYS}
+    if len(set(names.values())) != len(names):
+        raise ValueError("stride의 fixed_run·learn_run·fallback_run은 서로 달라야 합니다: " +
+                         ", ".join(f"{k}={v!r}" for k, v in names.items()))
+    try:
+        extra = float(s.get("max_extra_exceed", 0.05))
+    except (TypeError, ValueError):
+        raise ValueError(f"stride.max_extra_exceed는 숫자여야 합니다: {s.get('max_extra_exceed')!r}") from None
+    if not math.isfinite(extra) or extra < 0:
+        raise ValueError(f"stride.max_extra_exceed는 0 이상의 유한한 수여야 합니다: {extra}")
+    labels = {r.label for r in runs}
+    absent = [f"{k}={v!r}" for k, v in names.items() if v not in labels]
+    if absent:
+        have = list(dict.fromkeys(r.label for r in runs if r.policy == "step_budget"))
+        raise ValueError(f"stride의 {', '.join(absent)}가 runs의 재생 이름에 없습니다 — step_budget 재생: {have}")
+    return {**names, "max_extra_exceed": extra}
 
 
 def _targets(value) -> list[str]:
