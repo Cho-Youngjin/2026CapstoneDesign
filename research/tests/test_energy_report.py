@@ -60,6 +60,20 @@ def test_select_runs_reasons_in_order():
     assert runs["why_not"].isna().sum() == 10
 
 
+def test_select_runs_rejects_non_finite_rate_and_hours():
+    rows = [_battery("nan_rate", "m"), _battery("inf_rate", "m"), _battery("nan_hours", "m"),
+            _battery("inf_hours", "m"), _battery("ok", "m")]
+    rows[0]["mah_per_h"] = float("nan")
+    rows[1]["mah_per_h"] = float("inf")
+    rows[2]["hours"] = float("nan")
+    rows[3]["hours"] = float("inf")
+    runs = select_runs(pd.DataFrame(rows), "sleep", 0.4).set_index("session")
+    assert runs["why_not"].to_dict() == {"nan_rate": "no_rate", "inf_rate": "no_rate", "nan_hours": "short",
+                                         "inf_hours": "bad_hours", "ok": None}
+    tables, summary = energy_tables(rows, [], None, CFG, STATS)         # 무한대 회차가 모델을 깨지 않는다
+    assert summary["n_runs"] == 1 and summary["coef"]["base"] == pytest.approx(40.0)
+
+
 def test_energy_tables_end_to_end():
     battery_summary = pd.DataFrame([{"method": "fixed_30s", "regime": "sleep", "n": 2, "mah_per_h_mean": 70.0},
                                     {"method": "fixed_30s", "regime": "awake", "n": 1, "mah_per_h_mean": 150.0}])

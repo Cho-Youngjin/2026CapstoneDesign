@@ -239,6 +239,27 @@ def test_near_collinear_terms_are_flagged_weak_and_zero_coefficients_at_bound():
     assert t.loc["accel", "flags"] == "" and pd.isna(t.loc["accel", "condition"])
 
 
+def test_rows_with_non_finite_hours_or_rate_are_left_out_of_the_fit():
+    # 시간당 mAh나 시간이 NaN·무한대·0 이하인 행이 섞이면 설계 행렬이 NaN이 돼 nnls가 조용히 0 계수를 낸다(base = 0).
+    # 그런 행은 맞추기에서 빼고(fit.sessions에 없다), 나머지로 맞춘 결과는 깨끗한 회차만 넣은 것과 같다.
+    bad = pd.DataFrame([_run("x1", "hourly", 1.0), _run("x2", "hourly", 1.0), _run("x3", "hourly", 1.0),
+                        _run("x4", "hourly", 1.0), _run("x5", "hourly", 1.0)])
+    bad.loc[0, "mah_per_h"] = np.nan
+    bad.loc[1, "mah_per_h"] = np.inf
+    bad.loc[2, "hours"] = np.nan
+    bad.loc[3, "hours"] = np.inf
+    bad.loc[4, "hours"] = 0.0
+    clean = fit_energy(_runs())
+    fit = fit_energy(pd.concat([_runs(), bad], ignore_index=True))
+    assert fit.sessions == clean.sessions and fit.n_runs == 10
+    for term, value in clean.coef.items():
+        assert fit.coef[term] == pytest.approx(value, abs=1e-9), term
+    assert fit.coef["base"] == pytest.approx(40.0, abs=1e-6) and fit.condition == pytest.approx(clean.condition)
+    assert fit_energy(bad) is None                                   # 맞출 수 있는 회차가 하나도 없으면 모델이 없다
+    # 부트스트랩·LOO·LOMO도 같은 길로 간다 — 값이 있는 회차만 센다
+    assert all(f is not None and f.coef["base"] > 0 for f in bootstrap_fits(pd.concat([_runs(), bad]), reps=5, seed=1))
+
+
 def test_well_conditioned_fit_has_no_flags():
     fit = fit_energy(_runs())
     assert fit.condition < WEAK_CONDITION and not fit.weak and fit.at_bound == []

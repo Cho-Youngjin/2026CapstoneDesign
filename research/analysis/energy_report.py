@@ -14,8 +14,8 @@ import numpy as np
 import pandas as pd
 
 from .energy import FEATURE_COLS, FEATURES
-from .energy_model import (LOMO_COLS, bootstrap_fits, fit_energy, fit_table, leave_one_method_out, leave_one_out,
-                           needed_terms, predict_energy)
+from .energy_model import (LOMO_COLS, bootstrap_fits, fit_energy, fit_table, input_problem, leave_one_method_out,
+                           leave_one_out, needed_terms, predict_energy)
 from .stats import PAIRED_COLS, paired_stats
 
 RUN_INPUT_COLS = ["session", "method", "regime", "excluded", "mah_per_h", "window_start_ms", "window_end_ms",
@@ -40,17 +40,19 @@ def _frame(rows: list[dict], columns: list[str]) -> pd.DataFrame:
 
 def select_runs(runs: pd.DataFrame, regime: str, min_hours: float) -> pd.DataFrame:
     """배터리 회차마다 맞추기 후보가 아닌 이유(why_not, 후보면 None)를 붙인다. 이유는 앞에서부터 하나만 적는다:
-    다른 체제(regime:<체제>) → 제외된 회차(excluded 값 그대로) → 시간당 mAh 없음(no_rate) → min_hours보다 짧음
-    (short) → actions.csv나 잰 구간이 없어 특징값이 없음(no_features)."""
+    다른 체제(regime:<체제>) → 제외된 회차(excluded 값 그대로) → 시간당 mAh 없음·무한대(no_rate) → min_hours보다 짧음
+    (short) → 시간이 무한대(bad_hours) → actions.csv나 잰 구간이 없어 특징값이 없음(no_features)."""
     def reason(r) -> str | None:
         if r["regime"] != regime:
             return f"regime:{r['regime']}"
         if isinstance(r["excluded"], str) and r["excluded"]:
             return r["excluded"]
-        if pd.isna(r["mah_per_h"]):
+        if input_problem(r) == "no_rate":       # NaN뿐 아니라 무한대도 맞출 수 없다
             return "no_rate"
         if pd.isna(r["hours"]) or float(r["hours"]) < min_hours:
             return "short"
+        if input_problem(r):                    # 남은 것은 시간이 무한대(NaN·짧음은 위에서 걸렸다)
+            return "bad_hours"
         if pd.isna(r["requests_per_h"]):
             return "no_features"
         return None

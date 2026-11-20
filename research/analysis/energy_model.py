@@ -95,6 +95,21 @@ def _value(row: Mapping, key: str) -> float:
     return 0.0 if v is None or pd.isna(v) else float(v)
 
 
+def input_problem(row: Mapping) -> str | None:
+    """맞추기에 쓸 수 없는 회차 값의 이유(없으면 None). 시간당 mAh가 NaN·무한대면 no_rate, 시간이 NaN·무한대이거나 0 이하면
+    bad_hours. 이런 값이 설계 행렬에 들어가면 SVD가 죽거나(조건수) nnls가 조용히 0 계수(base = 0)를 낸다."""
+    def number(key: str) -> float:
+        try:
+            return float(row.get(key))
+        except (TypeError, ValueError):
+            return float("nan")
+
+    if not np.isfinite(number("mah_per_h")):
+        return "no_rate"
+    hours = number("hours")
+    return None if np.isfinite(hours) and hours > 0 else "bad_hours"
+
+
 def needed_terms(row: Mapping) -> set:
     """그 회차·재생의 소모를 설명하는 데 꼭 있어야 하는 항(상수항 말고). 단발 측위는 시간당
     NEGLIGIBLE_REQUESTS_PER_H회를 넘을 때만 꼭 필요하다고 본다."""
@@ -134,7 +149,10 @@ def fit_energy(runs: pd.DataFrame, regime: str = "sleep", min_support: int = 2) 
     support는 위 되풀이가 끝난 뒤 실제로 맞추기에 쓴 회차에서 센다 — 못 맞춘 항은 근거 회차가 0으로 status와 어긋나지
     않는다(그 항이 필요해서 빠진 회차는 energy_runs의 why_not에 남는다).
     수면 체제에서는 accel 항을 처음부터 넣지 않는다(off) — 가속도 감지기 정책은 폰에서 깨움 체제로만 돈다.
-    가중치는 회차 시간(h)이다(짧은 회차일수록 전하량 계단 3.7mAh 오차가 커서 덜 믿는다). 계수는 모두 0 이상(nnls).
+    가중치는 회차 시간(h)이다 — 짧은 회차일수록 덜 믿는다는 뜻이다. 다만 이것은 수면 체제 자료를 보기 전에 정한 선택일
+    뿐 통계적으로 유도한 값이 아니다: 전하량 계단 3.7mAh의 오차는 시간당 mAh로 환산하면 1/h로 줄어 그 오차만 보면
+    역분산 가중(h²)이 맞고, 시간과 무관한 잡음(전류의 느린 변화 등)이 크면 균등 가중에 가깝다. h는 그 사이의 절충이며,
+    자료를 본 뒤 바꾸지 않으려고 그대로 둔다(설계 문서의 사전 등록 상수). 계수는 모두 0 이상(nnls).
     requests를 못 맞췄는데 continuous는 맞췄고 폰의 평균 측위 대기를 알면, 'GNSS가 켜진 시간이 같으면 비용도 같다'고
     보고 requests = continuous × 평균 대기(h)로 대신한다(fallback). 단발 측위는 대기 동안 CPU도 붙잡으므로 실제보다
     작게 나오는 쪽이다.
@@ -142,6 +160,11 @@ def fit_energy(runs: pd.DataFrame, regime: str = "sleep", min_support: int = 2) 
     if runs is None or runs.empty:
         return None
     runs = runs.reset_index(drop=True)
+    # 시간·시간당 mAh가 유한한 양수가 아닌 행은 맞추기에서 뺀다(fit.sessions에 없다). energy_report의 select_runs가 먼저
+    # 같은 이유(no_rate·bad_hours)로 후보에서 걸러 why_not에 남기고, 여기는 직접 부르는 쪽(부트스트랩·시험)의 안전장치다.
+    runs = runs[[input_problem(r) is None for _, r in runs.iterrows()]].reset_index(drop=True)
+    if runs.empty:
+        return None
     needs = [needed_terms(r) for _, r in runs.iterrows()]
     sessions = runs["session"].astype(str).tolist()
     status = {"accel": "off"} if regime == "sleep" else {}
