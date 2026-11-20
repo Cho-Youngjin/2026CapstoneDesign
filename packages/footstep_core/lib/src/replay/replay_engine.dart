@@ -85,7 +85,9 @@ final class _AccelBatch extends _External {
 final class _OsStep extends _External {
   /// [atMs]는 재생기가 이 읽기를 넘기는 시각이다. 보통 읽기 시각과 같고, 격자 옵션([ReplayConfig.osGridMs])이 있으면
   /// 그다음 격자 시각이다. 읽기의 이벤트 시각([reading]의 tMs)은 바꾸지 않는다.
-  _OsStep(this.reading, int atMs) : super(atMs, 2);
+  _OsStep(this.reading, int atMs) : super(atMs, sortOrder);
+
+  static const sortOrder = 2;
 
   final OsStepReading reading;
 }
@@ -172,8 +174,7 @@ class _Replay {
       final external = next < timeline.length ? timeline[next] : null;
       final scheduled = _scheduled.isEmpty ? null : _scheduled.first;
       if (external == null && scheduled == null) break;
-      // 같은 시각이면 예약 사건(깨우기·측위 응답)을 먼저 처리한다 — 결정적인 순서를 위해서다.
-      if (scheduled != null && (external == null || scheduled.tMs <= external.tMs)) {
+      if (scheduled != null && (external == null || _scheduledFirst(scheduled, external))) {
         if (scheduled.tMs > end) break;
         _nowMs = scheduled.tMs;
         _scheduled.removeAt(0);
@@ -224,11 +225,25 @@ class _Replay {
 
   PolicyContext _ctx() => PolicyContext(nowMs: _nowMs, lastFix: _lastFix);
 
+  /// 격자 옵션으로 OS 센서판 감지기를 폰 수면 체제처럼 격자 시각에만 넘기는가.
+  bool get _osGridClock => config.osGridMs != null && detector is OsStepDetector;
+
+  /// [scheduled]를 [external]보다 먼저 처리하는가. 같은 시각이면 예약 사건(깨우기·측위 응답)이 먼저다 — 결정적인 순서를
+  /// 위해서다. 격자 옵션에서는 폰 수면 체제의 한 번 깸(WakeCycle)을 따른다: 그 격자 시각의 GPS·OS 걸음 읽기(묶음) →
+  /// 만기된 깨우기 → 활동·배터리·감지기 시계(_GridTick) → 측위 응답. 폰에서 측위 응답은 깸이 끝난 뒤 따로 온다 — ttff 0이면
+  /// 묶음 앞쪽 걸음이 낸 요청의 응답이 같은 시각이라, 앞에 두면 묶음 나머지보다 먼저 감지기 걸음 수를 0으로 되돌린다.
+  /// 깨우기가 감지기 시계보다 늦으면 시계가 바꾼 상태가 그 깨우기를 무효로 만든다.
+  bool _scheduledFirst(_Scheduled scheduled, _External external) {
+    if (scheduled.tMs != external.tMs) return scheduled.tMs < external.tMs;
+    if (!_osGridClock) return true;
+    return scheduled is _Wake && external.order > _OsStep.sortOrder;
+  }
+
   List<_External> _buildTimeline(int start, int end) {
     final grid = config.osGridMs;
     final ticks = <_External>[];
     var accelAsClock = true;
-    if (grid != null && detector is OsStepDetector) {
+    if (grid != null && _osGridClock) {
       // 격자 옵션에서 OS 센서판 감지기는 폰 수면 체제처럼 깰 때(격자 시각)만 시계가 간다. 1초 가속도 묶음을 시계로 쓰지
       // 않는다 — 폰은 수면 체제에서 가속도를 켜지 않는다.
       accelAsClock = false;
@@ -427,13 +442,18 @@ class _Replay {
   }
 
   void _schedule(_Scheduled event) {
-    // 같은 시각인 사건 뒤에 넣어 예약한 순서를 지킨다.
+    // 같은 시각인 사건 뒤에 넣어 예약한 순서를 지킨다. 격자 옵션에서는 깨우기를 같은 시각의 측위 응답 앞에 넣는다 — 폰은
+    // 만기된 깨우기를 깸 안에서 부르고 측위 응답은 깸이 끝난 뒤 받는다([_scheduledFirst]).
     var i = _scheduled.length;
-    while (i > 0 && _scheduled[i - 1].tMs > event.tMs) {
+    while (i > 0 && _queuedAfter(_scheduled[i - 1], event)) {
       i--;
     }
     _scheduled.insert(i, event);
   }
+
+  bool _queuedAfter(_Scheduled queued, _Scheduled event) =>
+      queued.tMs > event.tMs ||
+      (_osGridClock && queued.tMs == event.tMs && event is _Wake && queued is _FixResponse);
 }
 
 /// [tMs] 이후(같으면 그 시각) 첫 격자 시각. 격자는 [startMs]부터 [gridMs] 간격이다.

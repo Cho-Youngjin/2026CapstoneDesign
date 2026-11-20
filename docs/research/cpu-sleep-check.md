@@ -84,6 +84,9 @@ Push-Location research      # 저장소 루트에서 research/로 들어간다
 # 세션이 없는 구간(무기록, Doze 강제): 폰 현지 시각 "MM-DD HH:MM" 둘을 큰따옴표로 준다.
 .\.venv\Scripts\python.exe -m analysis.gps_check data\batterystats-YYYYMMDD-HHMM.txt --window "11-21 10:05" "11-21 10:55"
 
+# 요약(3장의 4. 분석): battery_runs.csv의 regime을 본다. 이것도 research/ 안에서 돌린다.
+.\.venv\Scripts\python.exe -m analysis.run
+
 Pop-Location                # 저장소 루트로 돌아온다(다음 회차의 1-1 덤프 경로가 루트 기준이다)
 ```
 
@@ -123,7 +126,7 @@ adb shell dumpsys battery reset
 # 앱에서 [기록 종료], 1-1의 종료 뒤 덤프(batterystats 포함)
 ```
 
-**4. 분석.** 세션을 `sessions.yaml`에 `use: battery`로 등록하고(체제는 meta에서 읽으므로 따로 적지 않는다) 위 '분석 명령'으로 `analysis.gps_check`를, 같은 `research/` 폴더에서 `.\.venv\Scripts\python.exe -m analysis.run`으로 요약을 본다. `battery_runs.csv`의 `regime`이 `sleep`인지 확인한다.
+**4. 분석.** 세션을 `sessions.yaml`에 `use: battery`로 등록하고(체제는 meta에서 읽으므로 따로 적지 않는다) 위 '분석 명령' 블록(`Push-Location research` … `Pop-Location`)으로 `analysis.gps_check`와 요약(`analysis.run`)을 본다 — 둘 다 `Pop-Location` 전, `research/` 안에서 돈다. `battery_runs.csv`의 `regime`이 `sleep`인지 확인한다.
 
 ## 4. 판정
 

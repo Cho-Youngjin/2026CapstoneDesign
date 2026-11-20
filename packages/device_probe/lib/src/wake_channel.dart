@@ -127,7 +127,10 @@ abstract interface class WakeApi {
   Future<WakeCapabilities> capabilities();
 
   /// 이 isolate를 알람을 받을 곳으로 등록한다. 알람마다 [onWake]를 부르고, 그 Future가 끝나야(성공·실패 모두)
-  /// 네이티브가 footstep:wake를 놓는다.
+  /// 네이티브가 footstep:wake를 놓는다. 다른 isolate(새 기록)가 뒤에 등록하면 이 isolate의 [arm]·[disarm]·[acquire]·
+  /// [release]·[releaseAll]·[startSteps]·[stopSteps]·[drainSteps]는 네이티브가 거절한다(오류) — 멈추는 앞 기록의 정리가
+  /// 새 기록의 알람·걸음 센서·wakelock을 거두지 않게. 그 대신 새 등록이 앞 isolate가 남긴 알람·걸음 센서·wakelock
+  /// (footstep:wake 제외)을 거둔다.
   Future<void> register(Future<void> Function(WakeSignal signal) onWake);
 
   Future<void> unregister();
@@ -144,7 +147,8 @@ abstract interface class WakeApi {
 
   Future<void> releaseAll();
 
-  /// 기본 걸음 센서를 듣기 시작한다. 하나라도 등록했으면 true다.
+  /// 기본 걸음 센서를 듣기 시작한다. 요청한 센서를 모두 등록했을 때만 true다. 하나라도 없거나 등록하지 못하면 등록한
+  /// 것까지 풀고 false다.
   Future<bool> startSteps({required bool counter, required bool detector});
 
   Future<void> stopSteps();

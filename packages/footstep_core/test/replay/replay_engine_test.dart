@@ -483,6 +483,37 @@ void main() {
       expect(gridded.steps, plain.steps);
     });
 
+    test('한 격자 시각의 걸음 묶음은 다 넘긴 뒤에 그 묶음이 낸 측위의 응답을 넘긴다(폰은 깰 때 묶음을 한꺼번에 넘긴다)', () {
+      // 1초에 한 걸음씩 200초. 예산 측위는 마지막 측위 뒤 61걸음(5m + 61 × 0.75m > 50m)에서 난다. ttff 0이라 65초
+      // 격자의 묶음(61~65걸음) 중 61걸음이 낸 요청의 응답도 65초다.
+      final walking = session(
+        fixes: everySecond(0, 200000),
+        osSteps: [for (var t = 0; t <= 200000; t += 1000) count(t, t ~/ 1000)],
+      );
+
+      final result = replaySession(walking, StepBudgetPolicy(), OsStepDetector(),
+          config: const ReplayConfig(osGridMs: 5000));
+
+      // 묶음을 다 넘긴 뒤 측위하므로 다음 예산은 66걸음부터 센다: 126걸음 → 130초 격자, 191걸음 → 195초 격자.
+      // 응답이 묶음 사이에 끼면 62걸음부터 세어 125·185초가 된다.
+      expect([for (final f in result.fixes) f.tMs], [0, 65000, 130000, 195000]);
+    });
+
+    test('한 격자 시각에서는 걸음 묶음 → 만기된 깨우기 → 감지기 시계 순이다(폰 WakeCycle처럼 깨우기가 시계보다 먼저)', () {
+      // 걸음 수를 쓰지 않는 step_budget: 30초 정지 측위 뒤 60.1초에 걸음 하나. 65초 격자에 넘기면 보행으로 바뀌며
+      // 마지막 측위(30초) 기준 걷기 타이머(62.1초 → 지금으로 당겨 65초)가 걸린다. 같은 65초의 감지기 시계는 마지막
+      // 걸음 4.9초 뒤라 정지로 되돌린다 — 시계를 먼저 넘기면 타이머가 무효가 되어 65초 측위가 사라진다.
+      final data = session(
+        fixes: everySecond(0, 70000),
+        osSteps: [count(0, 100), count(60100, 101)],
+      );
+
+      final result = replaySession(data, StepBudgetPolicy(useSteps: false), OsStepDetector(),
+          config: const ReplayConfig(osGridMs: 5000));
+
+      expect([for (final f in result.fixes) f.tMs], [0, 30000, 65000]);
+    });
+
     test('0 이하의 osGridMs는 ArgumentError다', () {
       for (final bad in [0, -5000]) {
         expect(() => replaySession(data, _StepLog(), OsStepDetector(), config: ReplayConfig(osGridMs: bad)),

@@ -90,6 +90,27 @@ void main() {
     expect(errors.single, isA<StateError>());
   });
 
+  test('감시 타이머 뒤 낸 새 요청이 기다리는 동안, 늦게 끝난 앞 요청은 footstep:fix를 놓지 않는다', () async {
+    // 실행기 감시 타이머가 답 없는 앞 요청을 실패로 보고(20초) 다시 요청했다(30초). 앞 요청은 31초에야 끝난다.
+    // footstep:fix는 참조를 세지 않아 한 번 놓으면 풀린다 — 앞 요청이 놓으면 새 요청이 붙잡기 없이 기다린다.
+    final first = port.currentFix(timeoutMs: 15000);
+    await pumpEventQueue();
+    final second = port.currentFix(timeoutMs: 15000);
+    await pumpEventQueue();
+    expect(inner.requests, hasLength(2));
+
+    inner.requests.first.complete(null);
+    await first;
+    await pumpEventQueue();
+    expect(wake.log, isNot(contains('release:footstep:fix')));
+
+    inner.requests.last.complete(const Fix(tMs: 31000, lat: 37.5, lng: 127.0, accuracyM: 5));
+    await second;
+    await pumpEventQueue();
+    expect(wake.log.last, 'release:footstep:fix');
+    expect(wake.log.where((entry) => entry == 'release:footstep:fix'), hasLength(1));
+  });
+
   test('연속 측위는 잡지 않고 그대로 넘긴다(위치 전달이 CPU를 깨운다)', () async {
     final fixes = <Fix>[];
     final subscription = port.continuousFixes(intervalMs: 1000, distanceFilterM: 10).listen(fixes.add);
