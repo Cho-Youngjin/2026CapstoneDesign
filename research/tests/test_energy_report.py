@@ -65,7 +65,10 @@ def test_energy_tables_end_to_end():
     runs = tables["energy_runs"].set_index("session")
     assert list(tables["energy_runs"].columns) == ENERGY_RUN_COLS
     assert runs.loc["b1", "fitted"] == pytest.approx(70.0, abs=1.5) and runs.loc["old", "fitted"] is None
-    assert runs.loc["b1", "loo_predicted"] is not None
+    # b1(잡음 -1)을 빼면 같은 방식의 남은 회차 b2(잡음 +1)가 그 몫을 정한다 — 참값 70이 아니라 b2쪽(≈71)으로 예측하고,
+    # 반대로 b2를 빼면 b1쪽(≈69)이다. 실수 열에서 NaN은 `is not None`을 통과하므로 값을 직접 확인한다.
+    assert runs.loc["b1", "loo_predicted"] == pytest.approx(71.0, abs=0.5)
+    assert runs.loc["b2", "loo_predicted"] == pytest.approx(69.0, abs=0.5)
     # 회차가 둘뿐인 방식(D·C)은 하나를 빼면 걸음 센서·활동 인식 항의 지지 회차가 1개라 예측하지 못한다(이유를 남긴다)
     assert runs.loc["d1", "loo_reason"] == "unidentified:os_steps"
     assert runs.loc["c2", "loo_reason"] == "unidentified:activity"
@@ -137,3 +140,60 @@ def test_policy_table_interval_needs_most_bootstrap_fits():
     t = policy_table(est, fit, [fit] * 4, None, "sleep").set_index("run")
     assert t.loc["fixed_30s", "reason"] in {"unidentified:requests"}
     assert pd.isna(t.loc["fixed_30s", "est_lo"])
+
+
+def _full_fit():
+    """합성 회차 전체(맞추기 후보 10개)로 맞춘 모델 — 모든 재생 설정을 추정할 수 있다."""
+    runs = select_runs(pd.DataFrame(_batteries()), "sleep", 0.4)
+    return fit_energy(runs[runs["why_not"].isna()].reset_index(drop=True), "sleep", 2)
+
+
+def test_policy_table_interval_needs_at_least_half_of_the_replicates_to_estimate():
+    # 부트스트랩 모델 100개 중 추정을 내는 것(None이 아닌 모델)이 절반 미만이면 구간을 비우고, 정확히 절반이면 채운다.
+    est, fit = pd.DataFrame(_replays()), _full_fit()
+
+    def row(ok: int, total: int = 100):
+        t = policy_table(est, fit, [fit] * ok + [None] * (total - ok), None, "sleep").set_index("run")
+        return t.loc["time_speed e_m=50"]
+
+    below = row(49)
+    assert below["est_mah_per_h"] == pytest.approx(40 + 0.25 * 150, abs=1.5)       # 점 추정은 그대로 있다
+    assert pd.isna(below["est_lo"]) and pd.isna(below["est_hi"])
+    half = row(50)
+    assert half["est_lo"] <= half["est_mah_per_h"] <= half["est_hi"]
+    assert half["est_hi"] - half["est_lo"] > 0                                     # 세션을 다시 뽑은 만큼 폭이 있다
+    assert pd.isna(row(0)["est_lo"])                                               # 추정하는 모델이 하나도 없다
+    t = policy_table(est, fit, [], None, "sleep").set_index("run")                 # 부트스트랩을 껐다
+    assert t.loc["time_speed e_m=50", "est_mah_per_h"] > 0 and pd.isna(t.loc["time_speed e_m=50", "est_lo"])
+
+
+def test_why_not_lists_the_terms_a_lone_run_could_not_fit():
+    # 걸음 센서·측위 비용을 근거로 삼을 D 회차가 하나뿐이면(min_support=2) 두 항 모두 맞추지 못하고, 그 항이 필요한
+    # D 회차는 맞추기에서 빠진다. 이유는 못 맞춘 항을 알파벳 순으로 나열한다.
+    batteries = [_battery("e1", "hourly", 1.0), _battery("e2", "hourly", 1.0), _battery("d1", "d", 80.0, s=1)]
+    tables, summary = energy_tables(batteries, [], None, CFG, STATS)
+    runs = tables["energy_runs"].set_index("session")
+    assert runs.loc["d1", "why_not"] == "unfitted:os_steps,requests" and not runs.loc["d1", "used"]
+    assert runs.loc[["e1", "e2"], "why_not"].isna().all() and runs.loc[["e1", "e2"], "used"].all()
+    assert summary["n_runs"] == 2 and summary["term_status"]["os_steps"] == "unsupported"
+
+
+def test_policy_table_falls_back_to_pilot_sessions_when_there_are_no_eval_rows():
+    est = pd.DataFrame(_replays()).assign(use="pilot")           # 평가용(eval)이 하나도 없다 — p0도 범위에 든다
+    t = policy_table(est, _full_fit(), [], None, "sleep").set_index("run")
+    assert (t["scope"] == "pilot").all()
+    assert t.loc["fixed_30s", "n_sessions"] == 4                 # s0·s1·s2·p0
+    assert t.loc["fixed_30s", "est_mah_per_h"] == pytest.approx(40 + 0.25 * (110 + 120 + 115 + 999) / 4, abs=2.0)
+    with_eval = policy_table(pd.DataFrame(_replays()), _full_fit(), [], None, "sleep").set_index("run")
+    assert (with_eval["scope"] == "eval").all() and with_eval.loc["fixed_30s", "n_sessions"] == 3
+
+
+def test_measured_values_of_a_summary_without_regime_column_count_as_awake():
+    est, fit = pd.DataFrame(_replays()), _full_fit()
+    old = pd.DataFrame([{"method": "fixed_30s", "n": 3, "mah_per_h_mean": 150.0}])      # regime 열이 없는 예전 표
+    awake = policy_table(est, fit, [], old, "awake").set_index("run")
+    assert awake.loc["fixed_30s", "measured_n"] == 3 and awake.loc["fixed_30s", "measured_mah_per_h"] == 150.0
+    sleep = policy_table(est, fit, [], old, "sleep").set_index("run")                  # 수면 체제 모델과는 섞지 않는다
+    assert sleep.loc["fixed_30s", "measured_n"] == 0 and pd.isna(sleep.loc["fixed_30s", "measured_mah_per_h"])
+    none = policy_table(est, fit, [], pd.DataFrame(), "awake").set_index("run")
+    assert none.loc["fixed_30s", "measured_n"] == 0
