@@ -60,7 +60,9 @@ class DeviceProbePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             when (call.method) {
                 "capabilities" -> result.success(capabilities())
                 "register" -> {
+                    val superseded = WakeHub.isOwnedByOther(wakeChannel)
                     WakeHub.register(wakeChannel)
+                    if (superseded) retirePreviousOwner()
                     result.success(null)
                 }
                 "unregister" -> {
@@ -127,6 +129,18 @@ class DeviceProbePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         check(!WakeHub.isOwnedByOther(wakeChannel)) {
             "$method: 다른 엔진(새 기록)이 알람을 받도록 등록해 있어 이 엔진은 알람·wakelock·걸음 센서를 바꿀 수 없다"
         }
+    }
+
+    /**
+     * 알람을 받던 앞 기록 엔진이 아직 정리 중인데 새 엔진이 등록했다. 앞 엔진의 disarm·stopSteps·releaseAll은 이제 거절되고
+     * ([requireNotSuperseded]) 그 엔진이 떨어질 때도 대상이 아니라 거두지 않으므로, 남긴 알람·걸음 센서·Dart 몫 wakelock
+     * (footstep:fallback은 최대 3시간)을 여기서 거둔다. 새 엔진은 register가 첫 호출이라(WakeCycle.attach) 아직 아무것도 걸지
+     * 않았다. footstep:wake는 네이티브가 알람별로 세어 놓으므로(WakeHub) 건드리지 않는다.
+     */
+    private fun retirePreviousOwner() {
+        WakeAlarms.disarm(context)
+        StepSensors.stop()
+        WakeHolds.releaseAllExcept(WakeHub.WAKE_TAG)
     }
 
     private fun MethodCall.longArg(name: String): Long =

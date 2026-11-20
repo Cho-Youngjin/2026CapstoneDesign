@@ -34,4 +34,12 @@ object WakeHolds {
             if (lock.isHeld) lock.release()
         }
     }
+
+    /** [keep] 말고 모두 놓는다(앞 기록 엔진이 남긴 Dart 몫 wakelock을 거둘 때 — 네이티브 몫 footstep:wake는 남긴다). */
+    @Synchronized
+    fun releaseAllExcept(keep: String) {
+        for ((tag, lock) in locks) {
+            if (tag != keep && lock.isHeld) lock.release()
+        }
+    }
 }
