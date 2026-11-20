@@ -1,0 +1,236 @@
+"""배터리 추정 모델의 계수 맞추기·예측·검증(2026-11-21 배터리 추정 모델 설계 3·4장).
+
+회차가 적어(체제마다 십여 개) 항을 물리적으로 가장 큰 몫만 남겼다. 계수는 모두 0 이상(소모가 음수일 수 없다)이고,
+회차 시간(h)으로 가중한 최소제곱으로 맞춘다. scipy가 없어 열이 적은 비음수 최소제곱(nnls)을 직접 푼다.
+"""
+from __future__ import annotations
+
+import itertools
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+
+# 모델의 항과 그 특징값 열(energy.py가 센다). base는 상수항 — 그 체제의 기록 고정 소모다.
+TERMS = ["base", "requests", "continuous", "os_steps", "activity", "accel"]
+TERM_FEATURE = {"requests": "requests_per_h", "continuous": "continuous_share", "os_steps": "os_steps",
+                "activity": "activity", "accel": "accel"}
+TERM_UNIT = {"base": "mAh/h", "requests": "mAh/요청", "continuous": "mAh/h(연속 측위 켜짐 1시간당)",
+             "os_steps": "mAh/h", "activity": "mAh/h", "accel": "mAh/h"}
+FIT_COLS = ["term", "coef", "unit", "status", "support_runs", "support_methods"]
+LOO_COLS = ["session", "method", "measured", "predicted", "error", "rel_error", "reason"]
+LOMO_COLS = ["method", "n_runs", "measured", "predicted", "error", "rel_error", "reason"]
+MAX_NNLS_COLS = 8
+MAX_CONDITION = 1e8     # 열을 단위 길이로 맞춘 설계 행렬의 조건수가 이보다 크면 일차종속으로 본다
+# 시간당 이보다 적은 단발 측위(1시간 주기 E는 1~2회)는 측위 1회 비용을 따로 맞추지 못해도 상수항에 묻어 둔다 —
+# 측위 1회가 0.1~0.5 mAh라면 시간당 3 mAh 이하로, 기록 고정 소모(수십 mAh/h)에 비해 작다.
+NEGLIGIBLE_REQUESTS_PER_H = 6.0
+
+
+def nnls(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """min ‖a·x − b‖ (x ≥ 0). 열이 적어(≤ 8) 가능한 지지 집합(0이 아닌 계수의 열)을 모두 풀어 잔차가 가장 작은
+    해를 고른다 — 반복법 없이 정확한 해다. 최적해 중에는 지지 열이 일차독립인 것이 늘 있으므로(Lawson–Hanson)
+    열이 일차종속인 부분집합은 건너뛴다. 잔차가 같으면 열이 적은 해가 이긴다(먼저 찾은 해를 바꾸지 않는다)."""
+    a = np.asarray(a, dtype=float)
+    b = np.asarray(b, dtype=float)
+    n = a.shape[1]
+    if n > MAX_NNLS_COLS:
+        raise ValueError(f"nnls는 열 {MAX_NNLS_COLS}개까지만 푼다: {n}")
+    best, best_r = np.zeros(n), float(b @ b)
+    for k in range(1, n + 1):
+        for cols in itertools.combinations(range(n), k):
+            sub = a[:, cols]
+            if np.linalg.matrix_rank(sub) < k:
+                continue
+            x = np.linalg.lstsq(sub, b, rcond=None)[0]
+            if (x < -1e-9).any():
+                continue
+            r = float(((sub @ x - b) ** 2).sum())
+            if r < best_r - 1e-9 * max(1.0, best_r):
+                best_r, best = r, np.zeros(n)
+                best[list(cols)] = np.clip(x, 0.0, None)
+    return best
+
+
+@dataclass
+class EnergyFit:
+    regime: str
+    coef: dict              # 맞춘 항(대체한 항 포함)의 계수. base는 늘 있다
+    status: dict            # 항마다 fitted | fallback | unsupported | collinear | off
+    support: dict           # 항마다 {방식: 그 항이 꼭 필요한 회차 수}(맞추기 후보 회차 전체에서 센다)
+    sessions: list          # 실제로 맞추기에 들어간 회차(세션 id)
+    req_duration_s: float | None    # 폰 단발 측위 요청의 평균 대기(초, 요청 수 가중). 대체 계수와 해석에 쓴다
+
+    @property
+    def n_runs(self) -> int:
+        return len(self.sessions)
+
+
+def _value(row: Mapping, key: str) -> float:
+    v = row.get(key)
+    return 0.0 if v is None or pd.isna(v) else float(v)
+
+
+def needed_terms(row: Mapping) -> set:
+    """그 회차·재생의 소모를 설명하는 데 꼭 있어야 하는 항(상수항 말고). 단발 측위는 시간당
+    NEGLIGIBLE_REQUESTS_PER_H회를 넘을 때만 꼭 필요하다고 본다."""
+    need = {t for t in ("continuous", "os_steps", "activity", "accel") if _value(row, TERM_FEATURE[t]) > 0}
+    if _value(row, "requests_per_h") > NEGLIGIBLE_REQUESTS_PER_H:
+        need.add("requests")
+    return need
+
+
+def _condition(x: np.ndarray) -> float:
+    """열을 단위 길이로 맞춘 행렬의 조건수. 행이 열보다 적거나 0인 열이 있으면 풀 수 없으니 무한대다."""
+    norms = np.linalg.norm(x, axis=0)
+    if x.shape[0] < x.shape[1] or (norms == 0).any():
+        return float("inf")
+    s = np.linalg.svd(x / norms, compute_uv=False)
+    return float("inf") if s[-1] <= 0 else float(s[0] / s[-1])
+
+
+def _design(rows: pd.DataFrame, terms: list) -> np.ndarray:
+    """상수항 + 항마다 특징값 열, 행마다 √(회차 시간)을 곱한 가중 설계 행렬."""
+    w = np.sqrt(rows["hours"].to_numpy(dtype=float))
+    cols = [np.ones(len(rows))] + [rows[TERM_FEATURE[t]].astype(float).fillna(0).to_numpy() for t in terms]
+    return np.column_stack(cols) * w[:, None]
+
+
+def fit_energy(runs: pd.DataFrame, regime: str = "sleep", min_support: int = 2) -> EnergyFit | None:
+    """맞추기 후보 회차(method·session·hours·mah_per_h와 특징값 열)로 계수를 맞춘다. 맞출 회차가 없으면 None.
+
+    회차마다 꼭 필요한 항(needed_terms)이 모두 맞춘 항 안에 있어야 그 회차를 쓴다 — 설명하지 못하는 몫(예: 걸음 센서
+    항을 못 맞췄는데 D 회차를 넣으면 그 몫이 상수항에 섞인다)이 다른 계수를 오염시키지 않게 한다. 아래를 더 바뀌지
+    않을 때까지 되풀이한다.
+    - 항이 꼭 필요한 회차가 min_support개보다 적으면 그 항을 뺀다(unsupported).
+    - 남은 항들이 일차종속이면(가중 설계 행렬의 조건수 > MAX_CONDITION) 그 항이 꼭 필요한 회차가 가장 적은 항부터
+      뺀다(collinear). 상수항은 빼지 않는다.
+    수면 체제에서는 accel 항을 처음부터 넣지 않는다(off) — 가속도 감지기 정책은 폰에서 깨움 체제로만 돈다.
+    가중치는 회차 시간(h)이다(짧은 회차일수록 전하량 계단 3.7mAh 오차가 커서 덜 믿는다). 계수는 모두 0 이상(nnls).
+    requests를 못 맞췄는데 continuous는 맞췄고 폰의 평균 측위 대기를 알면, 'GNSS가 켜진 시간이 같으면 비용도 같다'고
+    보고 requests = continuous × 평균 대기(h)로 대신한다(fallback). 단발 측위는 대기 동안 CPU도 붙잡으므로 실제보다
+    작게 나오는 쪽이다.
+    """
+    if runs is None or runs.empty:
+        return None
+    runs = runs.reset_index(drop=True)
+    needs = [needed_terms(r) for _, r in runs.iterrows()]
+    support = {t: {} for t in TERM_FEATURE}
+    for method, need in zip(runs["method"], needs):
+        for t in need:
+            support[t][str(method)] = support[t].get(str(method), 0) + 1
+    status = {"accel": "off"} if regime == "sleep" else {}
+    active = [t for t in TERMS[1:] if t not in status]
+    while True:
+        keep = [i for i, need in enumerate(needs) if need <= set(active)]
+        count = {t: sum(1 for i in keep if t in needs[i]) for t in active}
+        weak = [t for t in active if count[t] < min_support]
+        if weak:
+            for t in weak:
+                active.remove(t)
+                status[t] = "unsupported"
+            continue
+        if not keep:
+            return None
+        rows = runs.iloc[keep]
+        if active and _condition(_design(rows, active)) > MAX_CONDITION:
+            t = min(active, key=lambda term: (count[term], -TERMS.index(term)))
+            active.remove(t)
+            status[t] = "collinear"
+            continue
+        break
+    x = nnls(_design(rows, active), rows["mah_per_h"].to_numpy(dtype=float) * np.sqrt(rows["hours"].to_numpy(float)))
+    coef = {"base": float(x[0]), **{t: float(v) for t, v in zip(active, x[1:])}}
+    status.update({"base": "fitted", **{t: "fitted" for t in active}})
+    with_req = runs[(runs["requests"].fillna(0) > 0) & runs["req_duration_s"].notna()] \
+        if {"requests", "req_duration_s"} <= set(runs.columns) else runs.iloc[0:0]
+    req_duration = float((with_req["req_duration_s"] * with_req["requests"]).sum() / with_req["requests"].sum()) \
+        if len(with_req) else None
+    if "requests" not in coef and "continuous" in coef and req_duration is not None:
+        coef["requests"] = coef["continuous"] * req_duration / 3600
+        status["requests"] = "fallback"
+    return EnergyFit(regime=regime, coef=coef, status=status, support=support,
+                     sessions=[str(s) for s in rows["session"]], req_duration_s=req_duration)
+
+
+def predict_energy(fit: EnergyFit | None, row: Mapping) -> tuple[float | None, str | None]:
+    """한 행(회차 또는 재생)의 추정 시간당 mAh와, 못 내면 그 이유.
+    no_fit: 맞춘 모델이 없다. awake_only: 수면 체제 모델인데 가속도 감지기 정책이다(폰에서 깨움 체제로만 돈다).
+    unidentified:<항>: 그 행에 꼭 필요한 항을 맞추지 못했다(지지 회차 부족·일차종속)."""
+    if fit is None:
+        return None, "no_fit"
+    if fit.regime == "sleep" and _value(row, "accel") > 0:
+        return None, "awake_only"
+    missing = [t for t in TERMS[1:] if t in needed_terms(row) and t not in fit.coef]
+    if missing:
+        return None, f"unidentified:{missing[0]}"
+    total = fit.coef["base"] + sum(c * _value(row, TERM_FEATURE[t]) for t, c in fit.coef.items() if t != "base")
+    return float(total), None
+
+
+def fit_table(fit: EnergyFit | None) -> pd.DataFrame:
+    """항마다 계수·단위·상태·지지 회차(방식별 수)."""
+    if fit is None:
+        return pd.DataFrame(columns=FIT_COLS)
+    rows = []
+    for term in TERMS:
+        sup = {} if term == "base" else fit.support.get(term, {})
+        rows.append({"term": term, "coef": fit.coef.get(term), "unit": TERM_UNIT[term],
+                     "status": fit.status.get(term),
+                     "support_runs": fit.n_runs if term == "base" else sum(sup.values()),
+                     "support_methods": "모든 회차" if term == "base" else
+                     " · ".join(f"{m}({n})" for m, n in sorted(sup.items()))})
+    return pd.DataFrame(rows, columns=FIT_COLS)
+
+
+def _errors(measured: float, predicted: float | None) -> tuple:
+    if predicted is None:
+        return None, None
+    return predicted - measured, (predicted - measured) / measured if measured else None
+
+
+def leave_one_out(runs: pd.DataFrame, regime: str = "sleep", min_support: int = 2) -> pd.DataFrame:
+    """회차 하나씩 빼고 맞춘 모델로 그 회차를 맞힌다. 뺀 회차가 어떤 항의 유일한 근거면 예측하지 못한다(reason)."""
+    rows = []
+    runs = runs.reset_index(drop=True)
+    for i in range(len(runs)):
+        rest = runs.drop(index=i)
+        pred, reason = predict_energy(fit_energy(rest, regime, min_support), runs.iloc[i])
+        measured = float(runs.loc[i, "mah_per_h"])
+        err, rel = _errors(measured, pred)
+        rows.append({"session": runs.loc[i, "session"], "method": runs.loc[i, "method"], "measured": measured,
+                     "predicted": pred, "error": err, "rel_error": rel, "reason": reason})
+    return pd.DataFrame(rows, columns=LOO_COLS)
+
+
+def leave_one_method_out(runs: pd.DataFrame, regime: str = "sleep", min_support: int = 2) -> pd.DataFrame:
+    """방식 하나의 회차를 모두 빼고 맞춘 모델로 그 방식을 맞힌다 — 재지 않은 방식을 추정하는 상황과 같다.
+    measured·predicted는 그 방식 회차들의 평균이다. 한 회차라도 예측하지 못하면 그 이유를 남긴다."""
+    rows = []
+    for method, g in runs.groupby("method", sort=True):
+        fit = fit_energy(runs[runs["method"] != method], regime, min_support)
+        preds = [predict_energy(fit, r) for _, r in g.iterrows()]
+        reason = next((why for _, why in preds if why), None)
+        measured = float(g["mah_per_h"].mean())
+        pred = None if reason else float(np.mean([p for p, _ in preds]))
+        err, rel = _errors(measured, pred)
+        rows.append({"method": method, "n_runs": len(g), "measured": measured, "predicted": pred, "error": err,
+                     "rel_error": rel, "reason": reason})
+    return pd.DataFrame(rows, columns=LOMO_COLS)
+
+
+def bootstrap_fits(runs: pd.DataFrame, regime: str = "sleep", min_support: int = 2, reps: int = 2000,
+                   seed: int = 0) -> list:
+    """방식마다 회차를 복원 추출해(방식별 회차 수 그대로) 다시 맞춘 모델 reps개. 회차가 하나뿐인 방식은 늘 그
+    회차가 뽑혀, 그 방식의 불확실성은 구간에 들어가지 않는다(설계 한계)."""
+    if runs is None or runs.empty or reps <= 0:
+        return []
+    rng = np.random.default_rng(seed)
+    groups = [g.index.to_numpy() for _, g in runs.reset_index(drop=True).groupby("method", sort=True)]
+    base = runs.reset_index(drop=True)
+    fits = []
+    for _ in range(reps):
+        idx = np.concatenate([g[rng.integers(0, len(g), len(g))] for g in groups])
+        fits.append(fit_energy(base.iloc[idx], regime, min_support))
+    return fits
