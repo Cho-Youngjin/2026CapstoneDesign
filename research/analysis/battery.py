@@ -11,6 +11,10 @@ import pandas as pd
 from .session import BATTERY_COLUMNS, read_csv, read_meta
 
 RESTARTED = "restarted by system"
+# 수면 체제에서 알람을 걸지 못해 깨움 체제처럼 돈 회차(2026-11-20 수면 체제 설계 6장). 비교에서 뺀다.
+FALLBACK = "fallback awake"
+# 기록 체제(meta.json의 cpu.mode). 깨움은 기록 내내 wakelock, 수면은 정확 알람으로 필요할 때만 깨운다.
+AWAKE, SLEEP = "awake", "sleep"
 
 # 도착(until) 뒤 이만큼은 걸어 들어가 자리를 잡는 시간으로 보고 체류 구간에서 뺀다.
 STILL_SETTLE_MS = 120_000
@@ -18,11 +22,19 @@ STILL_SETTLE_MS = 120_000
 STILL_MIN_MS = 600_000
 
 
+def regime(meta: dict) -> str:
+    """기록 체제(2026-11-20 수면 체제 설계 7장): meta.json의 cpu.mode. cpu가 없는 예전 세션은 깨움(awake)이다."""
+    return str((meta.get("cpu") or {}).get("mode") or AWAKE)
+
+
 def exclusion_reason(meta: dict) -> str | None:
-    """시스템이 기록 서비스를 다시 띄운 회차는 정책이 처음부터 다시 돌아 뺀다(battery-experiment-guide 5절)."""
+    """비교에서 뺄 회차의 이유. 시스템이 기록 서비스를 다시 띄운 회차는 정책이 처음부터 다시 돌고
+    (battery-experiment-guide 5절), 수면 체제에서 알람을 걸지 못한 회차는 깨움 체제로 돌았다(fallback awake)."""
     for e in meta.get("errors") or []:
-        if RESTARTED in str(e.get("message", "")):
-            return RESTARTED
+        message = str(e.get("message", ""))
+        for reason in (RESTARTED, FALLBACK):
+            if reason in message:
+                return reason
     return None
 
 
@@ -171,10 +183,12 @@ def battery_run(session_dir: Path, current_units: dict | None = None, align_step
     row = {"session": meta.get("sessionId", session_dir.name), "device": device,
            "method": method_label(policy.get("policyId", meta.get("mode", "?")), policy.get("detectorId"),
                                   policy.get("policyParams")),
-           "excluded": exclusion_reason(meta), "until_ms": until_ms}
+           "regime": regime(meta), "excluded": exclusion_reason(meta), "until_ms": until_ms}
     rate = charge_rate(run, align_steps)
+    # 수면 체제의 current_ua는 CPU가 깨어 있는 순간에만 읽혀 실제보다 크게 나온다(설계 2026-11-20 7장). 평균을 내지 않는다.
+    current = current_rate(run, unit) if row["regime"] == AWAKE else None
     row.update({"hours": rate["hours"], "mah_used": rate["mah_used"], "mah_per_h": rate["mah_per_h"],
-                "aligned": rate["aligned"], "current_ma": current_rate(run, unit)})
+                "aligned": rate["aligned"], "current_ma": current})
     row.update({"still_hours": None, "still_mah_per_h": None})
     if until_ms is not None:
         seg = full[full["t_ms"] >= until_ms + STILL_SETTLE_MS]
@@ -207,22 +221,26 @@ def _mean_ci(values: np.ndarray, reps: int = 2000, seed: int = 0) -> tuple[float
 
 
 def battery_summary(runs: pd.DataFrame, baseline: str | None = None, day: dict | None = None) -> pd.DataFrame:
-    """방식마다 평균 ± 표준편차(표본, ddof=1)와 부트스트랩 95% 구간. 제외된 회차와 값이 없는 회차는 빼고 센다.
+    """방식·체제마다 평균 ± 표준편차(표본, ddof=1)와 부트스트랩 95% 구간. 제외된 회차와 값이 없는 회차는 빼고 센다.
 
+    깨움(awake)·수면(sleep) 체제는 고정 소모가 달라 한 평균에 섞지 않는다(2026-11-20 수면 체제 설계 7장). regime 열이
+    없는 표(예전 결과)는 모두 깨움으로 본다.
     n_aligned는 n회차 중 전하량 계단에 맞춰 잰(aligned) 회차 수다. n보다 작으면 일부는 처음~끝 행으로 쟀다는 뜻이다.
-    baseline(GPS를 거의 안 쓰는 기준 방식, 예: hourly)이 있으면 net_mah_per_h = 평균 − 기준 평균(앱 고정 소모를 뺀
-    위치 수집 몫)을 낸다. day = {moving_h, still_h}가 있으면 이동·체류 소모로 하루 예상 소모(day_mah)를 낸다.
+    baseline(GPS를 거의 안 쓰는 기준 방식, 예: hourly)이 있으면 net_mah_per_h = 평균 − 같은 체제의 기준 평균(앱 고정
+    소모를 뺀 위치 수집 몫)을 낸다. day = {moving_h, still_h}가 있으면 이동·체류 소모로 하루 예상 소모(day_mah)를 낸다.
     """
-    cols = ["method", "n", "n_aligned", "mah_per_h_mean", "mah_per_h_std", "mah_per_h_lo", "mah_per_h_hi",
+    cols = ["method", "regime", "n", "n_aligned", "mah_per_h_mean", "mah_per_h_std", "mah_per_h_lo", "mah_per_h_hi",
             "net_mah_per_h", "still_n", "still_mah_per_h_mean", "day_mah", "current_ma_mean", "gps_s_app_mean"]
     if runs.empty:
         return pd.DataFrame(columns=cols)
-    ok = runs[runs["excluded"].isna() & runs["mah_per_h"].notna()]
-    base_mean = None
-    if baseline and baseline in set(ok["method"]):
-        base_mean = float(ok.loc[ok["method"] == baseline, "mah_per_h"].mean())
+    ok = runs[runs["excluded"].isna() & runs["mah_per_h"].notna()].copy()
+    ok["regime"] = ok["regime"].fillna(AWAKE) if "regime" in ok else AWAKE
+    base_means = {}
+    if baseline:
+        for reg, g in ok[ok["method"] == baseline].groupby("regime"):
+            base_means[reg] = float(g["mah_per_h"].mean())
     rows = []
-    for method, g in ok.groupby("method", sort=True):
+    for (method, reg), g in ok.groupby(["method", "regime"], sort=True):
         v = g["mah_per_h"].to_numpy(float)
         lo, hi = _mean_ci(v)
         still = pd.to_numeric(g["still_mah_per_h"], errors="coerce").dropna() if "still_mah_per_h" in g \
@@ -231,7 +249,8 @@ def battery_summary(runs: pd.DataFrame, baseline: str | None = None, day: dict |
         day_mah = None
         if day and still_mean is not None:
             day_mah = float(v.mean() * float(day.get("moving_h", 0)) + still_mean * float(day.get("still_h", 0)))
-        rows.append({"method": method, "n": len(g),
+        base_mean = base_means.get(reg)
+        rows.append({"method": method, "regime": reg, "n": len(g),
                      "n_aligned": int(g["aligned"].fillna(False).astype(bool).sum()) if "aligned" in g else 0,
                      "mah_per_h_mean": float(v.mean()),
                      "mah_per_h_std": g["mah_per_h"].std(ddof=1) if len(g) > 1 else None,

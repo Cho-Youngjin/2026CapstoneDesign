@@ -77,8 +77,8 @@ cd research
 | `stay_metrics.csv` | 재생마다: 검출·정답 머문 곳 수, 일치 수, 정밀도·재현율·F1 |
 | `step_metrics.csv` | 세션 × 감지기: 총 걸음, 걸음 수 오차(Σ 기준 부호 있는 %·구간별 \|%\| 평균), 탈것 가짜 걸음(합·분당), 보행 판정 정밀도·재현율, 첫 걸음까지 지연(초) |
 | `step_counts_by_carry.csv` | 걸음 세기 구간마다 휴대 위치·직접 센 수·감지 수·오차 % |
-| `battery_runs.csv` | 배터리 회차마다: 방식, 제외 사유, 자른 시각(`until_ms`), 잰 시간, mAh, 시간당 mAh, 계단 맞춤 여부, 전류 평균(mA), 체류 구간 시간·시간당 mAh(`still_*`), batterystats GPS 시간(전체·앱), 추정 GPS 켜짐 |
-| `battery_summary.csv` | 방식마다 n, 계단 맞춤 회차 수(`n_aligned`), 시간당 mAh 평균·표준편차·부트스트랩 95% 구간(`_lo`·`_hi`), 기준 방식(`battery.baseline`) 평균을 뺀 값(`net_mah_per_h`), 체류 소모 평균, 하루 예상 소모(`day_mah` = 이동 × `battery.day.moving_h` + 체류 × `still_h`), 전류 평균, 앱 GPS 시간 평균 |
+| `battery_runs.csv` | 배터리 회차마다: 방식, 체제(`regime`: meta.json의 `cpu.mode`, 없으면 `awake`), 제외 사유, 자른 시각(`until_ms`), 잰 시간, mAh, 시간당 mAh, 계단 맞춤 여부, 전류 평균(mA, 수면 체제는 비움), 체류 구간 시간·시간당 mAh(`still_*`), batterystats GPS 시간(전체·앱), 추정 GPS 켜짐 |
+| `battery_summary.csv` | 방식·체제마다 n, 계단 맞춤 회차 수(`n_aligned`), 시간당 mAh 평균·표준편차·부트스트랩 95% 구간(`_lo`·`_hi`), 기준 방식(`battery.baseline`)의 같은 체제 평균을 뺀 값(`net_mah_per_h`), 체류 소모 평균, 하루 예상 소모(`day_mah` = 이동 × `battery.day.moving_h` + 체류 × `still_h`), 전류 평균, 앱 GPS 시간 평균 |
 | `paired_stats.csv` | 같은 세션에서 `stats.target`(제안 방식)과 각 재생을 짝지은 비교: 지표마다 세션 수, 이긴·진·비긴 세션 수, 부호 검정 p(정확 이항, 양측), 평균, 평균 비율(제안 ÷ 기준)과 부트스트랩 95% 구간, 중앙값 차이(기준 − 제안, 양수 = 제안이 좋다)와 구간. `stats.use`의 세션만 쓴다 |
 | `skipped.csv` | 건너뛴 세션·재생·복원과 이유 |
 | `figures/` | `1_tradeoff_fixes.png`·`1_tradeoff_mah.png`(배터리–오차 곡선), `2_battery.png`, `3_stay_f1.png`, `4_steps.png`, `5_reconstruct.png` — 값이 있는 것만 |
@@ -95,7 +95,7 @@ cd research
   - 정밀도(검출 0개)·재현율(정답 0개)은 분모가 0이면 비운다. F1은 한쪽(검출 또는 정답)만 비어 있으면 0.0이다 — 놓쳤거나 헛검출한 것이라 '틀렸다'는 값이지 '알 수 없다'가 아니다. 양쪽 다 비어 있을 때만 F1도 비운다.
 - **보행 판정**: 1초 격자. 정답 보행 = 머문 곳(길이 상관없이)과 탈것 밖. 예측 보행 = `step_states.csv`의 상태가 `walking`.
 - **첫 걸음 지연**: 걸음 세기 구간마다 `count_start`에서 첫 감지 걸음까지(초)의 평균.
-- **배터리**: 가장 길게 이어진 `plugged=0` 행만 쓴다. 전하량 계단이 처음 바뀐 행 ~ 마지막으로 바뀐 행 사이의 감소 ÷ 시간(계단 변화가 두 번 미만이면 처음 ~ 끝 행). `meta.json` errors에 `restarted by system`이 있는 회차는 평균에서 뺀다. 전류(`current_ua`)의 실제 단위는 기종마다 달라 `battery.current_units`에 적는다(SM-S911N은 mA). `battery_summary.csv`의 `n_aligned`가 `n`보다 작으면 일부 회차는 계단 맞춤이 안 돼 처음~끝 행으로 쟀다는 뜻이다.
+- **배터리**: 가장 길게 이어진 `plugged=0` 행만 쓴다. 전하량 계단이 처음 바뀐 행 ~ 마지막으로 바뀐 행 사이의 감소 ÷ 시간(계단 변화가 두 번 미만이면 처음 ~ 끝 행). `meta.json` errors에 `restarted by system` 또는 `fallback awake`(수면 체제에서 알람을 걸지 못해 깨움 체제로 돈 회차)가 있는 회차는 평균에서 뺀다. 깨움(`awake`)·수면(`sleep`) 체제는 고정 소모가 달라 요약을 따로 내고, 그림 1(mAh판)·2는 둘을 섞지 않는다(곡선은 수면 체제가 있으면 그것만). 전류(`current_ua`)의 실제 단위는 기종마다 달라 `battery.current_units`에 적는다(SM-S911N은 mA). `battery_summary.csv`의 `n_aligned`가 `n`보다 작으면 일부 회차는 계단 맞춤이 안 돼 처음~끝 행으로 쟀다는 뜻이다.
 - **batterystats GPS 시간**: 파일에서 처음 나오는 `Statistics since …` 구역만 센다(뒤 구역과 겹치면 같은 센서 시간이 두 번 더해진다). 그 구역의 `Sensor GPS: … realtime` 줄을 더한다. 앱 uid는 `Apk <패키지>:` 줄이 든 Uid 묶음에서 찾고, 못 찾으면 앱 몫은 비운다. 기종·Android 버전마다 형식이 달라 최선 노력 값이다 — 비면 `summary.json`의 추정 GPS 켜짐과 전하량만 보고한다.
 
 ## 7. 해석할 때 주의

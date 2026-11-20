@@ -89,6 +89,14 @@ def _save(fig, out: Path) -> Path:
     return out
 
 
+def prefer_sleep(battery: pd.DataFrame) -> pd.DataFrame:
+    """배터리 요약에서 한 체제만 고른다(2026-11-20 수면 체제 설계: 깨움·수면을 섞지 않는다). 수면 체제 행이 있으면
+    그것만, 없으면(예전 표·깨움 회차뿐) 그대로 쓴다."""
+    if "regime" not in battery or not (battery["regime"] == "sleep").any():
+        return battery
+    return battery[battery["regime"] == "sleep"]
+
+
 def pick_method(df: pd.DataFrame) -> str:
     """곡선에 쓸 복원 방법: 지표가 나온 재생이 가장 많은 방법, 같으면 PREFERRED 순서(제안 → 앱 기본 → 직선)."""
     covered = df.dropna(subset=["p95_m"]).groupby("method")["run"].nunique()
@@ -109,9 +117,11 @@ def plot_tradeoff(path: pd.DataFrame, out: Path, x: str = "fixes_per_hour", batt
     if battery is not None:
         if battery.empty:
             return None
-        g = g.merge(battery.rename(columns={"method": "run"}), on="run")
+        chosen = prefer_sleep(battery)
+        g = g.merge(chosen.rename(columns={"method": "run"}), on="run")
         g["x"] = g["mah_per_h_mean"]
-        xlabel = "시간당 mAh (실기기)"
+        sleep = "regime" in chosen and (chosen["regime"] == "sleep").any()
+        xlabel = "시간당 mAh (실기기, 수면 체제)" if sleep else "시간당 mAh (실기기)"
     g = g.dropna(subset=["x", "y"])
     if g.empty:
         return None
@@ -134,13 +144,17 @@ def plot_tradeoff(path: pd.DataFrame, out: Path, x: str = "fixes_per_hour", batt
 
 
 def plot_battery(summary: pd.DataFrame, out: Path):
-    """2. 방식별 시간당 mAh(평균 ± 표준편차, 실기기)."""
+    """2. 방식별 시간당 mAh(평균 ± 표준편차, 실기기). 체제(깨움·수면)가 둘이면 막대 이름에 체제를 붙인다."""
     if summary.empty:
         return None
     s = summary.sort_values("mah_per_h_mean")
+    labels = list(s["method"])
+    if "regime" in s and s["regime"].nunique() > 1:
+        # 두 체제의 같은 방식을 한 막대로 보이지 않게 이름에 체제를 붙인다
+        labels = [f"{m} · {'수면' if r == 'sleep' else '깨움'}" for m, r in zip(s["method"], s["regime"])]
     fig, ax = plt.subplots(figsize=(8, 0.5 * len(s) + 1.5))
     std = pd.to_numeric(s["mah_per_h_std"], errors="coerce").fillna(0)
-    ax.barh(s["method"], s["mah_per_h_mean"], xerr=std, color=SERIES[0], height=0.6,
+    ax.barh(labels, s["mah_per_h_mean"], xerr=std, color=SERIES[0], height=0.6,
             error_kw={"ecolor": INK, "elinewidth": 1, "capsize": 3})
     for y, (v, n) in enumerate(zip(s["mah_per_h_mean"], s["n"])):
         ax.annotate(f"{v:.0f} (n={n})", (v, y), textcoords="offset points", xytext=(6, -3), fontsize=8, color=INK)

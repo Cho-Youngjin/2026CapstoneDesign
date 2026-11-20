@@ -40,8 +40,9 @@ _STEP_COLS = ["detector", "total_steps", "count_intervals", "manual_steps", "det
               "count_abs_error_pct", "vehicle_s", "vehicle_false_steps", "vehicle_false_steps_per_min",
               "walk_precision", "walk_recall", "first_step_latency_s"]
 _CARRY_COLS = ["carry", "start_ms", "end_ms", "manual_steps", "detected_steps", "error_pct"]
-_BATTERY_COLS = ["session", "device", "method", "excluded", "until_ms", "hours", "mah_used", "mah_per_h", "aligned",
-                 "current_ma", "still_hours", "still_mah_per_h", "gps_s_total", "gps_s_app", "gps_on_s_est", "use"]
+_BATTERY_COLS = ["session", "device", "method", "regime", "excluded", "until_ms", "hours", "mah_used", "mah_per_h",
+                 "aligned", "current_ma", "still_hours", "still_mah_per_h", "gps_s_total", "gps_s_app",
+                 "gps_on_s_est", "use"]
 SKIPPED_COLS = ["session", "what", "reason"]
 
 

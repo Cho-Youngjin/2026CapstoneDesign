@@ -135,3 +135,27 @@ def test_make_all_removes_stale_figures_of_skipped_plots(tmp_path):
     files = make_all(_tables(path_metrics=one_method), tmp_path)
     assert "5_reconstruct.png" not in [f.name for f in files]
     assert not stale.exists()
+
+
+def test_battery_plots_do_not_mix_regimes(tmp_path, monkeypatch):
+    from analysis import plots
+    summary = pd.DataFrame([
+        {"method": "fixed_1m", "regime": "awake", "n": 3, "mah_per_h_mean": 180.0, "mah_per_h_std": 5.0},
+        {"method": "fixed_1m", "regime": "sleep", "n": 2, "mah_per_h_mean": 90.0, "mah_per_h_std": 4.0},
+    ])
+    assert plots.prefer_sleep(summary)["mah_per_h_mean"].tolist() == [90.0]
+    assert plots.prefer_sleep(summary[summary["regime"] == "awake"])["mah_per_h_mean"].tolist() == [180.0]
+    assert plots.prefer_sleep(_tables()["battery_summary"])["mah_per_h_mean"].tolist() == [180.0]   # regime 없는 예전 표
+
+    seen = {}
+    import matplotlib.axes
+    orig = matplotlib.axes.Axes.barh
+
+    def spy(self, y, width, *a, **k):
+        seen["labels"] = list(y)
+        return orig(self, y, width, *a, **k)
+
+    monkeypatch.setattr(matplotlib.axes.Axes, "barh", spy)
+    assert plots.plot_battery(summary, tmp_path / "b.png") is not None
+    assert seen["labels"] == ["fixed_1m · 수면", "fixed_1m · 깨움"]          # 시간당 mAh 오름차순
+    assert plot_tradeoff(_path_rows(), tmp_path / "t.png", battery=summary) is not None
