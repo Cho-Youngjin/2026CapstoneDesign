@@ -19,6 +19,7 @@ import pandas as pd
 from .battery import battery_run, battery_summary
 from .stats import PAIRED_COLS, paired_stats
 from .config import Experiment, load_experiment, load_sessions
+from . import energy_model
 from .energy import phone_features, replay_features
 from .energy_report import energy_tables
 from .path_metrics import local_straight, path_metrics
@@ -138,7 +139,13 @@ def run_experiment(exp: Experiment, cli: DartCli, client: ReconstructClient | No
             if row is not None and exp.energy is not None:
                 # 배터리 지표와 따로 잡는다: actions.csv가 깨져도 battery_runs 행은 그대로 남아야 한다.
                 try:
-                    feats = phone_features(sdir, s.get("until_ms"), exp.battery["align_steps"]) or {}
+                    feats = phone_features(sdir, s.get("until_ms"), exp.battery["align_steps"])
+                    if feats is None:
+                        # 재생 쪽과 같이 눈에 보이게 남긴다(battery_runs 행은 그대로, energy_runs에서는 no_features).
+                        # phone_features는 actions.csv가 없을 때와 배터리 잰 구간이 없을 때 모두 None이다.
+                        skipped.append({"session": s["id"], "what": "energy",
+                                        "reason": "actions.csv 없음 또는 배터리 잰 구간 없음"})
+                        feats = {}
                 except SESSION_ERRORS as e:
                     skipped.append({"session": s["id"], "what": "energy", "reason": f"{type(e).__name__}: {e}"})
                     feats = {}
@@ -270,7 +277,8 @@ def energy_line(summary: dict) -> str:
            f"({summary['loo_mean_abs_rel'] * 100:.0f}%)") if summary["loo_n"] else "LOO 예측 없음"
     warn = []
     if summary.get("weak"):
-        warn.append(f"설계가 거의 일차종속이라 계수 분할을 믿기 어렵다(조건수 {summary['condition']:.0f} > 30)")
+        warn.append("설계가 거의 일차종속이라 계수 분할을 믿기 어렵다"
+                    f"(조건수 {summary['condition']:.0f} > {energy_model.WEAK_CONDITION:g})")
     if summary.get("at_bound"):
         warn.append("계수가 0에 걸린 항: " + ", ".join(summary["at_bound"]))
     note = f" — 주의: {'; '.join(warn)}" if warn else ""

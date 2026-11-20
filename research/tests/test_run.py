@@ -327,6 +327,30 @@ def test_energy_line_warns_about_weak_identification():
     assert "주의" in line and "조건수 275" in line and "계수가 0에 걸린 항: requests" in line
 
 
+def test_energy_line_uses_the_model_weak_threshold(monkeypatch):
+    from analysis import energy_model
+    from analysis.run import energy_line
+    weak = {"status": "fitted", "regime": "sleep", "n_runs": 4, "coef": {"base": 39.8}, "loo_n": 0, "loo_total": 4,
+            "condition": 275.04, "weak": True, "at_bound": []}
+    assert "조건수 275 > 30" in energy_line(weak)
+    monkeypatch.setattr(energy_model, "WEAK_CONDITION", 12.0)         # 기준을 바꾸면 콘솔 문구도 따라간다
+    assert "조건수 275 > 12" in energy_line(weak)
+
+
+def test_energy_run_without_actions_is_skipped_visibly_and_keeps_its_battery_row(experiment):
+    exp = _with_energy(experiment, "awake")
+    before = run_experiment(exp, EnergyCli(), client=None)["battery_runs"].copy()
+    (exp.data_dir / "b1" / "actions.csv").unlink()
+    t = run_experiment(exp, EnergyCli(), client=None)
+    skipped = t["skipped"]
+    row = skipped[(skipped["session"] == "b1") & (skipped["what"] == "energy")]
+    assert len(row) == 1 and "actions.csv 없음" in row.iloc[0]["reason"]
+    assert t["battery_runs"].equals(before)                              # 배터리 지표 행은 그대로다
+    runs = t["energy_runs"].set_index("session")
+    assert runs.loc["b1", "why_not"] == "no_features" and not runs.loc["b1", "used"]
+    assert t["energy_summary"]["status"] == "no_runs"
+
+
 def test_force_deletes_old_cache_even_when_new_response_is_all_fallback(experiment):
     experiment.reconstruct["methods"] = [{"name": "osrm_match_radius", "method": "osrm_match_radius", "hmm": None}]
     cache = experiment.results_dir / "recon" / "p1" / "fixed_1m-os-ttff0" / "osrm_match_radius.json"
