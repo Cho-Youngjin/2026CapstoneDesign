@@ -64,6 +64,8 @@ def test_repo_config_files_load():
     assert any(r.policy == "step_budget" and r.detector == "adaptive" for r in exp.runs)
     assert all(s["use"] in {"pilot", "eval", "battery"} for s in load_sessions(exp.sessions_file))
     assert any(r.policy == "step_budget" and r.detector == "os" and r.os_grid_ms == 5000 for r in exp.runs)
+    assert exp.energy["regime"] == "sleep" and exp.energy["min_support"] == 2      # 배터리 추정 모델(2026-11-21)
+    assert exp.stats["targets"] == ["step_budget[os] e_m=50"]
 
 
 def test_token_env_overrides_yaml(tmp_path, monkeypatch):
@@ -81,6 +83,24 @@ def test_token_env_overrides_yaml(tmp_path, monkeypatch):
 def test_overrides(tmp_path):
     exp = load_experiment(RESEARCH / "experiments.yaml", data_dir=tmp_path / "d", results_dir=tmp_path / "r")
     assert exp.data_dir == tmp_path / "d" and exp.results_dir == tmp_path / "r"
+
+
+def test_energy_block_is_optional_and_validated(tmp_path):
+    cfg = tmp_path / "e.yaml"
+    cfg.write_text("stats: {target: a}\n", encoding="utf-8")
+    exp = load_experiment(cfg)
+    assert exp.energy is None                       # 블록이 없으면 배터리 추정 모델을 돌리지 않는다
+    assert exp.stats["targets"] == ["a"]
+    cfg.write_text("energy: {min_hours: 0.5, plot_extra_runs: [x]}\nstats: {target: [a, b]}\n", encoding="utf-8")
+    exp = load_experiment(cfg)
+    assert exp.energy == {"regime": "sleep", "min_hours": 0.5, "min_support": 2, "bootstrap": 2000, "seed": 0,
+                          "plot_extra_runs": ["x"]}
+    assert exp.stats["targets"] == ["a", "b"]       # 제안 방식이 여럿이면 짝 비교를 방식마다 낸다
+    cfg.write_text("energy: {regime: deep}\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_experiment(cfg)
+    cfg.write_text("plots: false\n", encoding="utf-8")
+    assert load_experiment(cfg).stats["targets"] == []
 
 
 def test_expand_runs_os_grid():

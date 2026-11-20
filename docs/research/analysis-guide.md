@@ -80,6 +80,7 @@ cd research
 | `battery_runs.csv` | 배터리 회차마다: 방식, 체제(`regime`: meta.json의 `cpu.mode`, 없으면 `awake`), 제외 사유, 자른 시각(`until_ms`), 잰 시간, mAh, 시간당 mAh, 계단 맞춤 여부, 전류 평균(mA, 수면 체제는 비움), 체류 구간 시간·시간당 mAh(`still_*`), batterystats GPS 시간(전체·앱), 추정 GPS 켜짐 |
 | `battery_summary.csv` | 방식·체제마다 n, 계단 맞춤 회차 수(`n_aligned`), 시간당 mAh 평균·표준편차·부트스트랩 95% 구간(`_lo`·`_hi`), 기준 방식(`battery.baseline`)의 같은 체제 평균을 뺀 값(`net_mah_per_h`), 체류 소모 평균, 하루 예상 소모(`day_mah` = 이동 × `battery.day.moving_h` + 체류 × `still_h`), 전류 평균, 앱 GPS 시간 평균 |
 | `paired_stats.csv` | 같은 세션에서 `stats.target`(제안 방식)과 각 재생을 짝지은 비교: 지표마다 세션 수, 이긴·진·비긴 세션 수, 부호 검정 p(정확 이항, 양측), 평균, 평균 비율(제안 ÷ 기준)과 부트스트랩 95% 구간, 중앙값 차이(기준 − 제안, 양수 = 제안이 좋다)와 구간. `stats.use`의 세션만 쓴다 |
+| `energy_runs.csv`·`energy_fit.csv`·`energy_lomo.csv`·`energy_estimates.csv`·`energy_policy.csv`·`energy_paired.csv`·`energy_summary.json` | 배터리 추정 모델(10절) — `experiments.yaml`에 `energy` 블록이 있을 때만 |
 | `skipped.csv` | 건너뛴 세션·재생·복원과 이유 |
 | `figures/` | `1_tradeoff_fixes.png`·`1_tradeoff_mah.png`(배터리–오차 곡선), `2_battery.png`, `3_stay_f1.png`, `4_steps.png`, `5_reconstruct.png` — 값이 있는 것만 |
 
@@ -120,3 +121,19 @@ cd research
 ## 9. 범위 밖 (선택 과제)
 
 설계 7-2의 위치공유 전송량 비교(현재 5초 고정 ↔ "상태 변화·20m 이동·60초 경과 중 하나면 전송")는 이번 R6에 넣지 않았다. 같은 1초 GPS로 메시지 수와 받는 쪽 위치 오차를 재는 함수 하나(`analysis/share.py`)로 나중에 붙일 수 있다.
+
+## 10. 배터리 추정 모델 (2026-11-21)
+
+설계는 `docs/superpowers/specs/2026-11-21-energy-model-design.md`다. `experiments.yaml`에 `energy` 블록이 있을 때만 돈다.
+
+- 배터리 회차(`use: battery`) 중 `energy.regime`(기본 `sleep`) 체제이고 제외되지 않았고 `min_hours`(0.4시간) 이상인 회차로
+  `시간당 mAh = base + c_req × 시간당 단발 측위 요청 + c_cont × 연속 측위 켜짐 비율 + k_os × [걸음 센서(os)] + k_act × [활동 인식]`을
+  맞춘다(회차 시간 가중, 계수 0 이상). 특징값은 폰 회차의 `actions.csv`·`fixes.csv`(배터리를 잰 바로 그 구간)와 재생 결과의 같은
+  파일(세션 전체)에서 같은 규칙으로 센다.
+- 회차가 모자라 맞추지 못한 항은 비운다(`energy_fit.csv`의 `status`: `unsupported`·`collinear`). 그 항이 필요한 회차는 맞추기에서
+  빠지고(`energy_runs.csv`의 `why_not = unfitted:<항>`), 그 항이 필요한 재생 설정은 추정하지 않는다(`energy_estimates.csv`의
+  `reason = unidentified:<항>`). 가속도 감지기 설정은 수면 체제 모델로 추정하지 않는다(`awake_only`).
+- 검증: `energy_runs.csv`의 `loo_predicted`(그 회차를 빼고 맞춘 모델의 예측)와 `energy_lomo.csv`(방식 하나를 통째로 빼고 맞힌 결과).
+  발표에서 모델 오차로 말할 숫자는 LOMO다.
+- `energy_policy.csv`의 `est_*`는 추정, `measured_*`는 같은 이름의 실측이다. 그림 6은 추정을 빈 점·점선, 실측을 찬 점으로 그린다.
+- 수면 체제 회차가 없으면 `energy_summary.json`의 `status`가 `no_runs`이고 추정은 모두 `no_fit`이다. 그림 6은 그리지 않는다.

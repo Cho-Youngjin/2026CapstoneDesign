@@ -254,6 +254,68 @@ def test_help_mentions_cwd_relative_dirs(capsys):
     assert out.count("현재 디렉터리 기준") >= 2
 
 
+class EnergyCli(FakeCli):
+    """FakeCli에 actions.csv(단발 요청 3번)와 summary.json의 시작·끝 시각을 더한다 — 배터리 추정 모델이 특징값을 센다."""
+
+    def replay(self, session_dir, spec, out, force=False):
+        super().replay(session_dir, spec, out, force)
+        write_csv(out / "actions.csv", ["t_ms", "action", "args"],
+                  [[T0 + k * 1000, "request_fix", "timeout_ms=15000"] for k in (0, 50, 99)])
+        summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+        summary.update(start_ms=T0, end_ms=T0 + 100_000)
+        (out / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
+        return out
+
+
+def _with_energy(experiment, regime):
+    """fixture에 energy 블록을 더하고, 배터리 회차 b1(30~60분을 잰다)에 단발 요청 한 번(35분)을 남긴다."""
+    cfg = experiment.base / "experiments.yaml"
+    cfg.write_text(cfg.read_text(encoding="utf-8") + f"energy: {{regime: {regime}, min_support: 1, bootstrap: 20}}\n"
+                   "stats: {target: fixed_1m, use: [pilot]}\n", encoding="utf-8")
+    b1 = experiment.data_dir / "b1"
+    write_csv(b1 / "actions.csv", ["t_ms", "action", "args"], [[T0 + 35 * 60_000, "request_fix", "timeout_ms=15000"]])
+    write_csv(b1 / "fixes.csv", ["t_ms", "lat", "lng", "accuracy_m", "steps_since_prev", "state", "kind"], [])
+    return load_experiment(cfg)
+
+
+def test_energy_tables_only_when_configured(experiment):
+    t = run_experiment(experiment, EnergyCli(), client=None)
+    assert not any(name.startswith("energy") for name in t)
+
+
+def test_energy_model_end_to_end_with_fakes(experiment):
+    exp = _with_energy(experiment, "awake")
+    t = run_experiment(exp, EnergyCli(), client=None)
+    runs = t["energy_runs"].set_index("session")
+    assert bool(runs.loc["b1", "used"]) and runs.loc["b1", "requests_per_h"] == pytest.approx(2.0)   # 1번 ÷ 0.5h
+    est = t["energy_estimates"]
+    assert est["run"].tolist() == ["fixed_1m"] and est["requests_per_h"].tolist() == [pytest.approx(108.0)]
+    # 시간당 2회 측위는 상수항에 묻히고(7.4 mAh/h), 시간당 108회인 재생은 측위 1회 비용을 몰라 추정하지 않는다
+    assert t["energy_fit"].set_index("term").loc["base", "coef"] == pytest.approx(7.4)
+    assert est["reason"].tolist() == ["unidentified:requests"]
+    assert t["energy_summary"]["status"] == "fitted" and t["energy_summary"]["n_runs"] == 1
+    write_tables(t, exp.results_dir)
+    assert json.loads((exp.results_dir / "energy_summary.json").read_text(encoding="utf-8"))["n_runs"] == 1
+    assert (exp.results_dir / "energy_policy.csv").exists()
+
+
+def test_write_tables_json_turns_nan_into_null(tmp_path):
+    write_tables({"s": {"a": float("nan"), "b": [1.5, float("inf")], "c": {"d": None}}}, tmp_path)
+    text = (tmp_path / "s.json").read_text(encoding="utf-8")
+    assert "NaN" not in text and "Infinity" not in text      # 표준 JSON만 쓴다
+    assert json.loads(text) == {"a": None, "b": [1.5, None], "c": {"d": None}}
+
+
+def test_energy_without_runs_of_the_regime_says_why(experiment):
+    from analysis.run import energy_line
+    exp = _with_energy(experiment, "sleep")
+    t = run_experiment(exp, EnergyCli(), client=None)
+    assert t["energy_summary"]["status"] == "no_runs"
+    assert t["energy_runs"]["why_not"].tolist() == ["regime:awake"]      # b1은 cpu가 없는 깨움 체제 회차다
+    assert set(t["energy_estimates"]["reason"]) == {"no_fit"}
+    assert "추정하지 않음" in energy_line(t["energy_summary"])
+
+
 def test_force_deletes_old_cache_even_when_new_response_is_all_fallback(experiment):
     experiment.reconstruct["methods"] = [{"name": "osrm_match_radius", "method": "osrm_match_radius", "hmm": None}]
     cache = experiment.results_dir / "recon" / "p1" / "fixed_1m-os-ttff0" / "osrm_match_radius.json"

@@ -114,6 +114,7 @@ class Experiment:
     tune: dict = field(default_factory=dict)
     stats: dict = field(default_factory=dict)
     plots: bool = True
+    energy: dict | None = None      # 배터리 추정 모델 설정. None이면 모델을 돌리지 않는다(2026-11-21 설계 6장)
 
 
 def load_experiment(path: Path, data_dir: Path | None = None, results_dir: Path | None = None) -> Experiment:
@@ -159,10 +160,33 @@ def load_experiment(path: Path, data_dir: Path | None = None, results_dir: Path 
         tune={"runs": expand_runs(tune.get("runs") or [], ttff),
               "betas": [float(b) for b in tune.get("betas", [2, 5, 10, 20, 50])],
               "sigmas": [float(s) for s in tune.get("sigmas", [3, 5, 10])]},
-        stats={"target": st.get("target"),
+        stats={"targets": _targets(st.get("target")),
                "use": list(st.get("use", ["eval"])),
                "metrics": list(st.get("metrics", ["p95_m", "gps_on_s", "fixes"])),
                "bootstrap": int(st.get("bootstrap", 2000)),
                "seed": int(st.get("seed", 0))},
         plots=bool(c.get("plots", True)),
+        energy=_energy(c.get("energy")),
     )
+
+
+def _targets(value) -> list[str]:
+    """stats.target: 제안 방식 하나(문자열) 또는 여럿(목록). 짝 비교는 목록의 방식마다 한 번씩 돈다."""
+    if value is None:
+        return []
+    return [str(v) for v in value] if isinstance(value, (list, tuple)) else [str(value)]
+
+
+ENERGY_REGIMES = {"sleep", "awake"}
+
+
+def _energy(e: dict | None) -> dict | None:
+    """배터리 추정 모델 설정(2026-11-21 설계 6장). 블록이 없으면 None이라 모델을 돌리지 않는다(기존 결과 그대로)."""
+    if e is None:
+        return None
+    regime = str(e.get("regime", "sleep"))
+    if regime not in ENERGY_REGIMES:
+        raise ValueError(f"energy.regime은 {sorted(ENERGY_REGIMES)} 중 하나여야 합니다: {regime}")
+    return {"regime": regime, "min_hours": float(e.get("min_hours", 0.4)),
+            "min_support": int(e.get("min_support", 2)), "bootstrap": int(e.get("bootstrap", 2000)),
+            "seed": int(e.get("seed", 0)), "plot_extra_runs": [str(r) for r in e.get("plot_extra_runs") or []]}

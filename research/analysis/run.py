@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -18,6 +19,8 @@ import pandas as pd
 from .battery import battery_run, battery_summary
 from .stats import PAIRED_COLS, paired_stats
 from .config import Experiment, load_experiment, load_sessions
+from .energy import phone_features, replay_features
+from .energy_report import energy_tables
 from .path_metrics import local_straight, path_metrics
 from .reconstruct import ReconstructClient, ReconstructError, ServerUnavailable, read_fixes
 from .replay import CliError, DartCli
@@ -112,6 +115,7 @@ def run_experiment(exp: Experiment, cli: DartCli, client: ReconstructClient | No
         (exp.reconstruct["methods"] if client is not None else [])
     skip_all_fallback = exp.reconstruct["skip_all_fallback"]
     path_rows, stay_rows, step_rows, carry_rows, skipped, battery_rows = [], [], [], [], [], []
+    energy_battery, energy_replay = [], []     # 배터리 추정 모델 입력(exp.energy가 있을 때만 모은다)
 
     for s in sessions:
         if only and s["id"] not in only:
@@ -121,6 +125,7 @@ def run_experiment(exp: Experiment, cli: DartCli, client: ReconstructClient | No
             skipped.append({"session": s["id"], "what": "session", "reason": f"폴더 없음: {sdir}"})
             continue
         if s["use"] in exp.battery["use"]:
+            row = None
             try:
                 row = battery_run(sdir, exp.battery["current_units"], exp.battery["align_steps"],
                                   exp.battery["package"], s.get("until_ms"), s.get("still_until_ms"))
@@ -130,6 +135,15 @@ def run_experiment(exp: Experiment, cli: DartCli, client: ReconstructClient | No
                 battery_rows.append({**row, "use": s["use"]})
             except SESSION_ERRORS as e:
                 skipped.append({"session": s["id"], "what": "battery", "reason": f"{type(e).__name__}: {e}"})
+            if row is not None and exp.energy is not None:
+                # 배터리 지표와 따로 잡는다: actions.csv가 깨져도 battery_runs 행은 그대로 남아야 한다.
+                try:
+                    feats = phone_features(sdir, s.get("until_ms"), exp.battery["align_steps"]) or {}
+                except SESSION_ERRORS as e:
+                    skipped.append({"session": s["id"], "what": "energy", "reason": f"{type(e).__name__}: {e}"})
+                    feats = {}
+                energy_battery.append({**{k: row[k] for k in ("session", "method", "regime", "excluded", "hours",
+                                                              "mah_per_h")}, **feats})
         if s["use"] not in exp.uses:
             continue
         try:
@@ -160,6 +174,19 @@ def run_experiment(exp: Experiment, cli: DartCli, client: ReconstructClient | No
                 skipped.append({"session": s["id"], "what": spec.label, "reason": str(e) or type(e).__name__})
                 continue
             stay_rows.append(stay_row)
+            if exp.energy is not None:
+                # 경로 지표와 따로 잡는다: 특징값을 못 세도(예전 결과 폴더에 actions.csv가 없음) 경로 지표는 낸다.
+                try:
+                    feats = replay_features(out, summary, spec.policy, spec.detector)
+                    if feats is None:
+                        skipped.append({"session": s["id"], "what": f"{spec.label} / energy",
+                                        "reason": "actions.csv 없음"})
+                    else:
+                        energy_replay.append({**{k: run_info[k] for k in ("session", "use", "run", "policy",
+                                                                          "detector", "params", "ttff")}, **feats})
+                except SESSION_ERRORS as e:
+                    skipped.append({"session": s["id"], "what": f"{spec.label} / energy",
+                                    "reason": f"{type(e).__name__}: {e}"})
             for m in methods:
                 cache = exp.results_dir / "recon" / s["id"] / spec.key / _cache_name(m)
                 what = f"{spec.label} / {m['name']}"
@@ -193,24 +220,58 @@ def run_experiment(exp: Experiment, cli: DartCli, client: ReconstructClient | No
     runs = _frame(battery_rows, cols["battery_runs"])
     path = _frame(path_rows, cols["path_metrics"])
     st = exp.stats
-    paired = paired_stats(path, st["target"], st["use"], st["metrics"], st["bootstrap"], st["seed"]) \
-        if st.get("target") else pd.DataFrame(columns=PAIRED_COLS)
-    return {"path_metrics": path, "paired_stats": paired,
-            "stay_metrics": _frame(stay_rows, cols["stay_metrics"]),
-            "step_metrics": _frame(step_rows, cols["step_metrics"]),
-            "step_counts_by_carry": _frame(carry_rows, cols["step_counts_by_carry"]),
-            "battery_runs": runs,
-            "battery_summary": battery_summary(runs, exp.battery.get("baseline"), exp.battery.get("day")),
-            "skipped": pd.DataFrame(skipped, columns=SKIPPED_COLS)}
+    # 제안 방식(stats.target)이 여럿이면 방식마다 짝 비교를 내 이어 붙인다. 하나면 예전과 같은 표다.
+    parts = [paired_stats(path, t, st["use"], st["metrics"], st["bootstrap"], st["seed"]) for t in st["targets"]]
+    parts = [p for p in parts if not p.empty]
+    paired = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=PAIRED_COLS)
+    summary = battery_summary(runs, exp.battery.get("baseline"), exp.battery.get("day"))
+    tables = {"path_metrics": path, "paired_stats": paired,
+              "stay_metrics": _frame(stay_rows, cols["stay_metrics"]),
+              "step_metrics": _frame(step_rows, cols["step_metrics"]),
+              "step_counts_by_carry": _frame(carry_rows, cols["step_counts_by_carry"]),
+              "battery_runs": runs,
+              "battery_summary": summary}
+    if exp.energy is not None:
+        energy, energy_summary = energy_tables(energy_battery, energy_replay, summary, exp.energy, st)
+        tables.update(energy)
+        tables["energy_summary"] = energy_summary
+    tables["skipped"] = pd.DataFrame(skipped, columns=SKIPPED_COLS)
+    return tables
 
 
-def write_tables(tables: dict[str, pd.DataFrame], results_dir: Path) -> None:
+def _json_safe(value):
+    """NaN·무한대는 표준 JSON에 없다(json.dumps는 NaN이라는 비표준 글자를 쓴다). 다른 도구가 못 읽으므로 null로 바꾼다."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return value
+
+
+def write_tables(tables: dict, results_dir: Path) -> None:
+    """표는 <이름>.csv, 요약(dict, 예: energy_summary)은 <이름>.json으로 쓴다."""
     results_dir.mkdir(parents=True, exist_ok=True)
     for name, df in tables.items():
-        df.to_csv(results_dir / f"{name}.csv", index=False, encoding="utf-8")
+        if isinstance(df, dict):
+            (results_dir / f"{name}.json").write_text(
+                json.dumps(_json_safe(df), ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+        else:
+            df.to_csv(results_dir / f"{name}.csv", index=False, encoding="utf-8")
 
 
-def _print_summary(tables: dict[str, pd.DataFrame]) -> None:
+def energy_line(summary: dict) -> str:
+    """배터리 추정 모델 한 줄 요약(콘솔). 맞추지 못했으면 그 까닭을 쓴다."""
+    if summary["status"] != "fitted":
+        return f"[energy] 추정하지 않음: {summary['regime']} 체제에서 맞추기에 쓸 배터리 회차가 없다(energy_runs.csv의 why_not)"
+    coef = ", ".join(f"{k} {v:.3g}" for k, v in summary["coef"].items())
+    loo = (f"LOO {summary['loo_n']}/{summary['loo_total']}회차 평균 |오차| {summary['loo_mae']:.1f} mAh/h "
+           f"({summary['loo_mean_abs_rel'] * 100:.0f}%)") if summary["loo_n"] else "LOO 예측 없음"
+    return f"[energy] {summary['regime']} 체제 회차 {summary['n_runs']}개로 맞춤 — {coef}; {loo}"
+
+
+def _print_summary(tables: dict) -> None:
     p = tables["path_metrics"]
     if not p.empty:
         cols = ["session", "run", "method", "fixes", "gps_on_s", "mean_m", "p95_m", "dist_err_pct", "fallback_share"]
@@ -218,6 +279,8 @@ def _print_summary(tables: dict[str, pd.DataFrame]) -> None:
     for name in ["stay_metrics", "step_metrics", "battery_summary"]:
         if not tables[name].empty:
             print(f"\n[{name}] {len(tables[name])}행")
+    if "energy_summary" in tables:
+        print("\n" + energy_line(tables["energy_summary"]))
     if not tables["skipped"].empty:
         print(f"\n건너뜀 {len(tables['skipped'])}건 (skipped.csv)")
 

@@ -118,3 +118,11 @@ tune:                       # `python -m analysis.tune` — pilot 세션만 쓴�
   sigmas: [3, 5, 10]
 
 plots: true
+
+energy:                     # 배터리 추정 모델(2026-11-21 설계). 이 블록이 없으면 돌지 않는다
+  regime: sleep             # 이 체제의 배터리 회차로만 맞춘다(깨움·수면을 섞지 않는다)
+  min_hours: 0.4            # 이보다 짧은 회차는 맞추기에서 뺀다(전하량 계단 3.7mAh 오차)
+  min_support: 2            # 항마다 그 항이 꼭 필요한 회차가 이만큼 있어야 맞춘다
+  bootstrap: 2000           # 방식별 95% 구간(회차·세션 부트스트랩)
+  seed: 0
+  plot_extra_runs: []       # 본 실험이 아니어도 그림 6에 넣을 재생 이름
