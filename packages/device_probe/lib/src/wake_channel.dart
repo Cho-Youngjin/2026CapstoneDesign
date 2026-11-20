@@ -2,7 +2,8 @@ import 'package:flutter/services.dart';
 
 /// 수면 체제가 잡는 부분 wakelock 이름(2026-11-20 수면 체제 설계 4-1 WakeHolds). batterystats에 이 이름으로 남는다.
 abstract final class WakeHoldTag {
-  /// 정확 알람이 울릴 때마다 네이티브가 잡는다(10초). Dart가 응답하면 놓는다.
+  /// 정확 알람이 울릴 때마다 네이티브가 잡는다(10초). Dart가 응답하면 놓는다. 네이티브 몫이라 Dart가 [WakeApi.acquire]·
+  /// [WakeApi.release]로 잡거나 놓을 수 없다(채널이 거절한다) — batterystats에서 찾을 이름으로만 둔다.
   static const wake = 'footstep:wake';
 
   /// 단발 측위를 기다리는 동안(측위 제한 시간 + 10초).
@@ -179,8 +180,12 @@ class WakeChannel implements WakeApi {
 
   @override
   Future<void> unregister() async {
-    await _channel.invokeMethod<void>('unregister');
-    _channel.setMethodCallHandler(null);
+    try {
+      await _channel.invokeMethod<void>('unregister');
+    } finally {
+      // 네이티브 호출이 실패해도 처리기는 거둔다 — 남으면 멈춘 기록의 사이클이 늦게 온 알람에 불린다.
+      _channel.setMethodCallHandler(null);
+    }
   }
 
   @override

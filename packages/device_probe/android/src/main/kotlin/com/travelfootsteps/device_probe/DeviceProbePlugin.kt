@@ -70,11 +70,11 @@ class DeviceProbePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                     result.success(null)
                 }
                 "acquire" -> {
-                    WakeHolds.acquire(context, call.stringArg("tag"), call.longArg("timeoutMs"))
+                    WakeHolds.acquire(context, call.dartHoldTag(), call.longArg("timeoutMs"))
                     result.success(null)
                 }
                 "release" -> {
-                    WakeHolds.release(call.stringArg("tag"))
+                    WakeHolds.release(call.dartHoldTag())
                     result.success(null)
                 }
                 "releaseAll" -> {
@@ -116,6 +116,17 @@ class DeviceProbePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
     private fun MethodCall.stringArg(name: String): String =
         argument<String>(name) ?: throw IllegalArgumentException("$name 인자가 없다")
+
+    /**
+     * 채널로 잡거나 놓을 wakelock 이름. footstep:wake는 네이티브 몫이다(WakeHub가 알람마다 잡고 Dart 응답 뒤 놓는다). Dart가
+     * 놓으면 응답을 기다리는 알람 도중(다음 알람을 걸기 전)에 CPU가 잠들 수 있고, 잡아도 다음 알람 응답 때 WakeHub가 놓아
+     * 바란 만큼 붙잡지 못한다 — 둘 다 WakeHub의 알람별 셈과 어긋나므로 거절한다(IllegalArgumentException → Dart 오류).
+     */
+    private fun MethodCall.dartHoldTag(): String {
+        val tag = stringArg("tag")
+        require(tag != WakeHub.WAKE_TAG) { "${tag}은 네이티브가 알람마다 잡고 놓는다 — 채널로 잡거나 놓을 수 없다" }
+        return tag
+    }
 
     private fun readBattery(): Map<String, Any?> {
         val manager = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager

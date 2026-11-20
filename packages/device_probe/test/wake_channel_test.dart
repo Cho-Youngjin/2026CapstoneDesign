@@ -149,4 +149,18 @@ void main() {
     // 처리기가 없으면 응답도 없다(null)
     expect(await sendWake({'firedAtMs': 1, 'scheduledAtMs': 1, 'flushTimedOut': false, 'steps': const []}), isNull);
   });
+
+  test('네이티브 unregister가 실패해도 알람 처리기는 거둔다(오류는 그대로 알린다)', () async {
+    const wake = WakeChannel();
+    var woke = 0;
+    await wake.register((_) async => woke++);
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'unregister') throw PlatformException(code: 'IllegalStateException', message: '엔진 없음');
+      return null;
+    });
+
+    await expectLater(wake.unregister(), throwsA(isA<PlatformException>()));
+    expect(await sendWake({'firedAtMs': 1, 'scheduledAtMs': 1, 'flushTimedOut': false, 'steps': const []}), isNull);
+    expect(woke, 0);
+  });
 }

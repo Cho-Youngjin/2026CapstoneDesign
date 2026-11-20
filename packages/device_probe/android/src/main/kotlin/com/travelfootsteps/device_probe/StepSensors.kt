@@ -74,8 +74,10 @@ object StepSensors : SensorEventListener2 {
         manager?.unregisterListener(this)
         manager = null
         sensors.clear()
-        buffer.clear()
+        // 기다리던 flush(drainSteps 응답·알람의 onWake)를 먼저 끝내 버퍼에 쌓인 걸음을 넘긴다. 버퍼를 먼저 비우면 그 응답이
+        // 빈 걸음으로 가고 쌓여 있던 이벤트를 버린다. 남은 것(기다리는 flush가 없을 때)은 그 뒤에 비운다.
         finishFlush(timedOut = false)
+        buffer.clear()
     }
 
     /** FIFO를 비우게 하고, 모든 센서의 완료 콜백이 오거나 300ms가 지나면 [done](시간 초과 여부)을 부른다. */
