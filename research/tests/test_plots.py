@@ -172,12 +172,12 @@ def test_energy_tradeoff_marks_points_without_an_interval_distinctly(tmp_path, m
     from analysis import plots
     import matplotlib.axes
     seen = {"bars": [], "diamonds": [], "labels": []}
-    orig_err, orig_plot, orig_legend = (matplotlib.axes.Axes.errorbar, matplotlib.axes.Axes.plot,
-                                        matplotlib.axes.Axes.legend)
+    orig_bars, orig_plot, orig_legend = (matplotlib.axes.Axes.hlines, matplotlib.axes.Axes.plot,
+                                         matplotlib.axes.Axes.legend)
 
-    def errorbar(self, x, y, *a, **k):
-        seen["bars"] += list(x)
-        return orig_err(self, x, y, *a, **k)
+    def hlines(self, y, xmin, xmax, *a, **k):
+        seen["bars"] += list(zip(xmin, xmax))                    # 가로 막대(구간) = (왼쪽 끝, 오른쪽 끝)
+        return orig_bars(self, y, xmin, xmax, *a, **k)
 
     def plot(self, x, y, *a, **k):
         if k.get("marker") == "D":
@@ -188,26 +188,62 @@ def test_energy_tradeoff_marks_points_without_an_interval_distinctly(tmp_path, m
         seen["labels"] = [h.get_label() for h in k.get("handles", [])]
         return orig_legend(self, *a, **k)
 
-    monkeypatch.setattr(matplotlib.axes.Axes, "errorbar", errorbar)
+    monkeypatch.setattr(matplotlib.axes.Axes, "hlines", hlines)
     monkeypatch.setattr(matplotlib.axes.Axes, "plot", plot)
     monkeypatch.setattr(matplotlib.axes.Axes, "legend", legend)
     policy = _energy_policy().assign(interval_reason=["unstable", None])     # fixed_1m은 구간이 없다
     policy.loc[0, ["est_lo", "est_hi"]] = None
     assert plots.plot_energy_tradeoff(_path_rows(), policy, tmp_path / "a.png") is not None
-    assert seen["bars"] == [50.0] and seen["diamonds"] == [60.0]            # 구간이 있는 점만 가로 막대를 건다
+    assert seen["bars"] == [(45.0, 58.0)] and seen["diamonds"] == [60.0]    # 구간이 있는 점만 가로 막대를 건다
     assert any("구간 없음" in label for label in seen["labels"])
     # 구간이 다 있으면 마름모도 범례 항목도 없다
     seen.update(bars=[], diamonds=[], labels=[])
     full = _energy_policy().assign(interval_reason=[None, None])
     assert plots.plot_energy_tradeoff(_path_rows(), full, tmp_path / "b.png") is not None
-    assert sorted(seen["bars"]) == [50.0, 60.0] and seen["diamonds"] == []
+    assert sorted(seen["bars"]) == [(45.0, 58.0), (55.0, 66.0)] and seen["diamonds"] == []
     assert not any("구간 없음" in label for label in seen["labels"])
     # interval_reason 열이 없는 표(예전 결과)도 est_lo·est_hi가 비었으면 구간 없음으로 본다
     seen.update(bars=[], diamonds=[], labels=[])
     legacy = _energy_policy()
     legacy.loc[1, ["est_lo", "est_hi"]] = None
     assert plots.plot_energy_tradeoff(_path_rows(), legacy, tmp_path / "c.png") is not None
-    assert seen["bars"] == [60.0] and seen["diamonds"] == [50.0]
+    assert seen["bars"] == [(55.0, 66.0)] and seen["diamonds"] == [50.0]
+
+
+def _drawn_energy_axes(monkeypatch, tmp_path, policy, **kwargs):
+    """그림 6을 그린 뒤 그 축을 돌려준다(저장하며 닫힌 그림의 축도 데이터는 남아 있다)."""
+    from analysis import plots
+    grabbed = []
+    orig = plots._save
+    monkeypatch.setattr(plots, "_save", lambda fig, out: (grabbed.append(fig), orig(fig, out))[1])
+    out = plots.plot_energy_tradeoff(_path_rows(), policy, tmp_path / "i.png", **kwargs)
+    return out, (grabbed[0].axes[0] if grabbed else None)
+
+
+def _interval_spans(ax):
+    """가로 막대(구간)마다 (왼쪽 끝, 오른쪽 끝). 막대는 LineCollection의 선분이다."""
+    from matplotlib.collections import LineCollection
+    return sorted((float(s[:, 0].min()), float(s[:, 0].max()))
+                  for c in ax.collections if isinstance(c, LineCollection) for s in c.get_segments())
+
+
+def _estimate_marker_xs(ax):
+    return sorted(float(x) for line in ax.lines if line.get_marker() == "o" for x in line.get_xdata())
+
+
+def test_energy_tradeoff_draws_interval_endpoints_even_when_they_miss_the_estimate(tmp_path, monkeypatch):
+    """백분위 부트스트랩 구간은 점 추정을 품지 않을 수 있다. 음수 오차를 0으로 잘라 구간을 점까지 늘리면
+    [70, 80]이 [60, 80]으로 보인다 — 구간 끝은 점과 따로 그대로 그린다."""
+    policy = _energy_policy().assign(interval_reason=[None, None])
+    policy.loc[0, ["est_lo", "est_hi"]] = [70.0, 80.0]        # fixed_1m: 구간이 추정(60)보다 위
+    policy.loc[1, ["est_lo", "est_hi"]] = [40.0, 45.0]        # step_budget: 구간이 추정(50)보다 아래
+    out, ax = _drawn_energy_axes(monkeypatch, tmp_path, policy)
+    assert out is not None
+    assert _interval_spans(ax) == [(40.0, 45.0), (70.0, 80.0)]
+    assert _estimate_marker_xs(ax) == [50.0, 60.0]            # 추정 표시는 구간과 상관없이 점 추정 자리다
+    _, ax = _drawn_energy_axes(monkeypatch, tmp_path, _energy_policy())       # 점을 품은 보통 구간은 그대로다
+    assert _interval_spans(ax) == [(45.0, 58.0), (55.0, 66.0)]
+    assert _estimate_marker_xs(ax) == [50.0, 60.0]
 
 
 def test_energy_tradeoff_skips_without_estimates_and_make_all_adds_figure_6(tmp_path):

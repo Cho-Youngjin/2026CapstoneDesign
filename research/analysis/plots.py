@@ -281,11 +281,14 @@ def plot_energy_tradeoff(path: pd.DataFrame, energy_policy: pd.DataFrame | None,
         ax.plot(f["est_mah_per_h"].to_numpy(dtype=float), f["y"].to_numpy(dtype=float), color=color, linewidth=1.5,
                 linestyle=linestyle, zorder=2)                                          # 계열을 잇는 선만
         has = f[~f["no_interval"]]
-        x = has["est_mah_per_h"].astype(float)
-        lo = (x - has["est_lo"].astype(float)).clip(lower=0).to_numpy()
-        hi = (has["est_hi"].astype(float) - x).clip(lower=0).to_numpy()
-        ax.errorbar(x.to_numpy(), has["y"].to_numpy(dtype=float), xerr=np.vstack([lo, hi]), color=color,
-                    linestyle="none", marker="o", elinewidth=0.8, capsize=2, zorder=3, **face)
+        x, y = has["est_mah_per_h"].to_numpy(dtype=float), has["y"].to_numpy(dtype=float)
+        lo, hi = has["est_lo"].to_numpy(dtype=float), has["est_hi"].to_numpy(dtype=float)
+        # 구간 끝은 점 추정과 따로 그대로 그린다. 백분위 부트스트랩 구간은 점 추정을 품지 않을 수 있는데, errorbar의 xerr로
+        # 그리면 점에서 잰 음수 길이를 0으로 잘라 구간이 점까지 늘어나 보인다(추정 60·구간 [70, 80]이 [60, 80]으로).
+        ax.hlines(y, lo, hi, color=color, linewidth=0.8, zorder=3)
+        ax.plot(np.r_[lo, hi], np.r_[y, y], color=color, linestyle="none", marker="|", markersize=4,
+                markeredgewidth=0.8, zorder=3)                                                  # 양 끝 마디
+        ax.plot(x, y, color=color, linestyle="none", marker="o", zorder=3, **face)
         lack = f[f["no_interval"]]
         ax.plot(lack["est_mah_per_h"].to_numpy(dtype=float), lack["y"].to_numpy(dtype=float), color=color,
                 linestyle="none", marker="D", zorder=3, **{**face, "markersize": 6})
