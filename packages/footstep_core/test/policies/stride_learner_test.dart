@@ -116,6 +116,18 @@ void main() {
     expect(single.samples, 0);
   });
 
+  test('180걸음 상한으로 끊은 자리가 좋은 측위이면 새 사슬이 거기서 시작한다 — 이어 걸은 두 구간이 바로 표본이 된다', () {
+    final l = StrideLearner();
+    l.onFix(at(0, 0), steps: 0, walkingOnly: false);
+    l.onFix(at(30000, 30), steps: 40, walkingOnly: true);
+    l.onFix(at(135000, 165), steps: 181, walkingOnly: true); // 끊는다: 표본은 없고 새 사슬의 시작은 이 측위(165m)
+    expect(l.samples, 0);
+    l.onFix(at(165000, 195), steps: 40, walkingOnly: true);
+    // 60m·80걸음(0.75). 끊은 측위를 시작으로 삼지 않았다면(사슬 없음) 다음 측위가 시작이 되어 구간이 하나뿐이다
+    l.onFix(at(195000, 225), steps: 40, walkingOnly: true);
+    expect(l.samples, 1);
+  });
+
   test('보행만 이어지지 않은 구간은 사슬을 잇지 못한다 — 그 측위에서 다시 시작한다', () {
     final l = StrideLearner();
     l.onFix(at(0, 0), steps: 0, walkingOnly: false);
