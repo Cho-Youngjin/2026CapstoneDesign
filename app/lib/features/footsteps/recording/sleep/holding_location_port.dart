@@ -20,14 +20,20 @@ class HoldingLocationPort implements LocationPort {
   final Future<void> Function() settle;
   final void Function(Object error)? onError;
 
+  /// 마지막으로 시작한 단발 측위의 번호. footstep:fix는 참조를 세지 않아 한 번 놓으면 풀린다. 실행기의 감시 타이머가 답
+  /// 없는 요청을 실패로 보고 새 요청을 낸 뒤 앞 요청이 늦게 끝나면, 그 놓기가 새 요청이 잡은 것을 풀어 새 요청이 붙잡기
+  /// 없이 기다린다(그사이 CPU가 자면 측위 제한 시간도 흐르지 않는다). 그래서 마지막 요청이 끝날 때만 놓는다.
+  int _latest = 0;
+
   @override
   Future<Fix?> currentFix({required int timeoutMs}) async {
+    final request = ++_latest;
     await _guard(() => wake.acquire(WakeHoldTag.fix, timeoutMs + extraHoldMs));
     try {
       return await inner.currentFix(timeoutMs: timeoutMs);
     } finally {
       // 이 Future의 결과는 실행기의 then 콜백(마이크로태스크)이 먼저 처리한다. 이벤트 큐로 미뤄 그 뒤에 다시 걸고 놓는다.
-      unawaited(Future<void>(_settleThenRelease));
+      unawaited(Future<void>(() => _settleThenRelease(request)));
     }
   }
 
@@ -35,13 +41,14 @@ class HoldingLocationPort implements LocationPort {
   Stream<Fix> continuousFixes({required int intervalMs, required double distanceFilterM}) =>
       inner.continuousFixes(intervalMs: intervalMs, distanceFilterM: distanceFilterM);
 
-  Future<void> _settleThenRelease() async {
+  Future<void> _settleThenRelease(int request) async {
     try {
       await settle();
     } catch (error) {
       onError?.call(error);
     } finally {
-      await _guard(() => wake.release(WakeHoldTag.fix));
+      // 그사이 새 요청이 footstep:fix를 다시 잡았으면 그 요청이 끝날 때 놓는다.
+      if (request == _latest) await _guard(() => wake.release(WakeHoldTag.fix));
     }
   }
 
