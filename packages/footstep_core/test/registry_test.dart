@@ -95,7 +95,12 @@ void main() {
     expect(learn.params['stride_q'], 0.75);
     final q9 = createPolicy('step_budget', {'stride_learn': 'true', 'stride_q': '0.9'}) as StepBudgetPolicy;
     expect(q9.strideQuantile, 0.9);
+    // 위쪽 끝(1)은 받는다: 가장 큰 표본을 쓰는 분위수
+    final q1 = createPolicy('step_budget', {'stride_learn': 'true', 'stride_q': '1'}) as StepBudgetPolicy;
+    expect(q1.strideQuantile, 1.0);
     expect(createPolicy('step_budget').params.containsKey('stride_learn'), isFalse);
+    // 학습을 끈 채(false)로 분위수만 주면, 효과 없는 값이 조용히 무시되지 않게 막는다
+    expect(() => createPolicy('step_budget', {'stride_learn': 'false', 'stride_q': '0.9'}), throwsArgumentError);
     expect(() => createPolicy('step_budget', {'stride_q': '0.9'}), throwsArgumentError);
     expect(() => createPolicy('step_budget', {'stride_learn': 'true', 'stride_q': '1.5'}), throwsArgumentError);
     expect(() => createPolicy('step_budget', {'stride_learn': 'true', 'stride_q': '0'}), throwsArgumentError);
