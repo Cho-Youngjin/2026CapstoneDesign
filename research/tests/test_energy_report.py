@@ -1,4 +1,6 @@
 """배터리 추정 모델 결과표(2026-11-21 설계 5장)."""
+import json
+
 import pandas as pd
 import pytest
 
@@ -165,6 +167,73 @@ def test_policy_table_interval_needs_at_least_half_of_the_replicates_to_estimate
     assert pd.isna(row(0)["est_lo"])                                               # 추정하는 모델이 하나도 없다
     t = policy_table(est, fit, [], None, "sleep").set_index("run")                 # 부트스트랩을 껐다
     assert t.loc["time_speed e_m=50", "est_mah_per_h"] > 0 and pd.isna(t.loc["time_speed e_m=50", "est_lo"])
+
+
+def test_policy_table_explains_why_an_interval_is_missing():
+    # 구간이 비었다는 사실만으로는 '구간이 없다'와 '좁다'를 가를 수 없다 — interval_reason이 이유를 적는다(구간이 있으면 None).
+    assert POLICY_COLS[-1] == "interval_reason" and POLICY_COLS[-2:] == ["measured_mah_per_h", "interval_reason"]
+    est, fit = pd.DataFrame(_replays()), _full_fit()
+
+    def row(fits):
+        return policy_table(est, fit, fits, None, "sleep").set_index("run").loc["time_speed e_m=50"]
+
+    assert row([fit] * 50 + [None] * 50)["interval_reason"] is None               # 절반이 추정해 구간이 있다
+    assert row([fit] * 49 + [None] * 51)["interval_reason"] == "unstable"         # 절반 미만이라 불안정
+    assert row([None] * 10)["interval_reason"] == "unstable"
+    assert row([])["interval_reason"] == "no_bootstrap"                           # 부트스트랩을 껐거나 맞출 회차가 없다
+    # 점 추정이 없는 설정은 그 이유를 그대로 적는다
+    thin = fit_energy(pd.DataFrame([_battery("e1", "hourly", 1.0), _battery("e2", "hourly", 1.0)]))
+    t = policy_table(est, thin, [thin] * 4, None, "sleep").set_index("run")
+    assert t.loc["fixed_30s", "interval_reason"] == t.loc["fixed_30s", "reason"] == "unidentified:requests"
+    tables, _ = energy_tables(_batteries(), _replays(), None, CFG, STATS)
+    pol = tables["energy_policy"].set_index("run")
+    assert pol.loc["time_speed e_m=50", "interval_reason"] is None
+    assert pol.loc["step_budget[adaptive] e_m=50", "interval_reason"] == "awake_only"
+    assert pol["interval_reason"].isna().sum() == pol["est_lo"].notna().sum()     # 이유가 없는 설정 = 구간이 있는 설정
+    off, _ = energy_tables(_batteries(), _replays(), None, {**CFG, "bootstrap": 0}, STATS)
+    assert off["energy_policy"].set_index("run").loc["time_speed e_m=50", "interval_reason"] == "no_bootstrap"
+
+
+def test_summary_reports_leave_one_method_out_errors():
+    # 1시간 주기 두 방식(50.25·44.25 mAh/h)만 있으면 한 방식을 빼면 남은 방식의 값이 그대로 예측이다: 오차는 ∓6.
+    two = [_battery("e1", "hourly", 1.0, hours=2.0, noise=10.0), _battery("e2", "hourly_b", 1.0, noise=4.0)]
+    tables, summary = energy_tables(two, [], None, CFG, STATS)
+    assert (summary["lomo_total"], summary["lomo_n"]) == (2, 2)
+    assert summary["lomo_mae"] == pytest.approx(6.0)
+    assert summary["lomo_mean_abs_rel"] == pytest.approx((6 / 50.25 + 6 / 44.25) / 2)
+    assert summary["loo_n"] == 2 and summary["loo_mae"] == pytest.approx(6.0)        # 예전 열쇠는 그대로 있다
+    full_tables, full = energy_tables(_batteries(), _replays(), None, CFG, STATS)
+    lomo = full_tables["energy_lomo"]
+    ok = lomo[lomo["predicted"].notna()]
+    assert (full["lomo_total"], full["lomo_n"]) == (len(lomo), len(ok)) == (5, 3)    # D·C는 방식째 빼면 항을 못 맞춘다
+    assert full["lomo_mae"] == pytest.approx(ok["error"].astype(float).abs().mean())
+    assert full["lomo_mean_abs_rel"] == pytest.approx(ok["rel_error"].astype(float).abs().mean())
+    assert 0 <= full["lomo_mae"] < 5 and full["loo_n"] == 6
+    # 방식이 하나뿐이면 빼고 나면 맞출 회차가 없어 LOMO 예측이 없다 — 값은 null(None)이다
+    lone = energy_tables([_battery("e1", "hourly", 1.0), _battery("e2", "hourly", 1.0)], [], None, CFG, STATS)[1]
+    assert (lone["lomo_total"], lone["lomo_n"], lone["lomo_mae"], lone["lomo_mean_abs_rel"]) == (1, 0, None, None)
+    none = energy_tables([], [], None, CFG, STATS)[1]
+    assert (none["lomo_total"], none["lomo_n"], none["lomo_mae"], none["lomo_mean_abs_rel"]) == (0, 0, None, None)
+    for s in (summary, full, lone, none):
+        json.loads(json.dumps(s, allow_nan=False))                                    # 표준 JSON으로 쓸 수 있다
+
+
+def test_replays_without_features_get_no_estimate_instead_of_zero_filled_ones():
+    rows = [r for r in _replays() if r["use"] == "eval" and r["run"] == "fixed_30s"]      # s0·s1·s2 (r = 110·120·115)
+    broken = {**_replay("s3", "eval", "fixed_30s", "fixed_30s", "os", r=0.0), "requests_per_h": None}
+    only_broken = {**_replay("s3", "eval", "time_speed e_m=50", "time_speed", "os", r=0.0), "requests_per_h": None,
+                   "continuous_share": None}
+    tables, _ = energy_tables(_batteries(), rows + [broken, only_broken], None, CFG, STATS)
+    est = tables["energy_estimates"].set_index(["session", "run"])
+    assert est.loc[("s3", "fixed_30s"), "reason"] == "no_features" and pd.isna(est.loc[("s3", "fixed_30s"), "est_mah_per_h"])
+    assert est.loc[("s0", "fixed_30s"), "reason"] is None and est.loc[("s0", "fixed_30s"), "est_mah_per_h"] > 0
+    pol = tables["energy_policy"].set_index("run")
+    # 평균은 특징값이 있는 세션들만으로 낸다 — 0으로 채워 세면 (110+120+115+0)/4가 돼 추정이 크게 낮아진다
+    assert pol.loc["fixed_30s", "n_sessions"] == 3
+    assert pol.loc["fixed_30s", "est_mah_per_h"] == pytest.approx(40 + 0.25 * 115, abs=1.5)
+    t = pol.loc["time_speed e_m=50"]                                             # 특징값이 있는 행이 하나도 없다
+    assert t["reason"] == "no_features" and t["interval_reason"] == "no_features" and pd.isna(t["est_mah_per_h"])
+    assert t["n_sessions"] == 0
 
 
 def test_why_not_lists_the_terms_a_lone_run_could_not_fit():
