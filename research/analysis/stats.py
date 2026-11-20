@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 
 LOWER_IS_BETTER = {"p95_m", "mean_m", "gps_on_s", "fixes", "fixes_per_hour", "walk_p95_m", "vehicle_p95_m",
-                   "abs_dist_err_pct"}
+                   "abs_dist_err_pct", "est_mah_per_h"}
 
 PAIRED_COLS = ["method", "target", "baseline", "metric", "n", "wins", "losses", "ties", "sign_p",
                "target_mean", "baseline_mean", "ratio", "ratio_lo", "ratio_hi",
