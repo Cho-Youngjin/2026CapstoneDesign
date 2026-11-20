@@ -30,9 +30,11 @@ class DeviceProbePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel.setMethodCallHandler(null)
         wakeChannel.setMethodCallHandler(null)
-        if (WakeHub.isTarget(wakeChannel)) {
+        val wasTarget = WakeHub.isTarget(wakeChannel)
+        // 이 엔진에 보낸 onWake는 이제 응답이 오지 않는다. 먼저 unregister한 엔진이어도 기다리던 알람을 거둬야 한다.
+        WakeHub.detach(wakeChannel)
+        if (wasTarget) {
             // 알람을 받던 서비스 엔진이 정리 없이 사라졌다. 알람·걸음 센서·wakelock이 남아 새지 않게 거둔다.
-            WakeHub.unregister(wakeChannel)
             WakeAlarms.disarm(context)
             StepSensors.stop()
             WakeHolds.releaseAll()
