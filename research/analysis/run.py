@@ -268,7 +268,13 @@ def energy_line(summary: dict) -> str:
     coef = ", ".join(f"{k} {v:.3g}" for k, v in summary["coef"].items())
     loo = (f"LOO {summary['loo_n']}/{summary['loo_total']}회차 평균 |오차| {summary['loo_mae']:.1f} mAh/h "
            f"({summary['loo_mean_abs_rel'] * 100:.0f}%)") if summary["loo_n"] else "LOO 예측 없음"
-    return f"[energy] {summary['regime']} 체제 회차 {summary['n_runs']}개로 맞춤 — {coef}; {loo}"
+    warn = []
+    if summary.get("weak"):
+        warn.append(f"설계가 거의 일차종속이라 계수 분할을 믿기 어렵다(조건수 {summary['condition']:.0f} > 30)")
+    if summary.get("at_bound"):
+        warn.append("계수가 0에 걸린 항: " + ", ".join(summary["at_bound"]))
+    note = f" — 주의: {'; '.join(warn)}" if warn else ""
+    return f"[energy] {summary['regime']} 체제 회차 {summary['n_runs']}개로 맞춤 — {coef}; {loo}{note}"
 
 
 def _print_summary(tables: dict) -> None:

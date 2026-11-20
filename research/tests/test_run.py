@@ -294,8 +294,10 @@ def test_energy_model_end_to_end_with_fakes(experiment):
     assert t["energy_fit"].set_index("term").loc["base", "coef"] == pytest.approx(7.4)
     assert est["reason"].tolist() == ["unidentified:requests"]
     assert t["energy_summary"]["status"] == "fitted" and t["energy_summary"]["n_runs"] == 1
+    assert t["energy_summary"]["condition"] == pytest.approx(1.0) and t["energy_summary"]["weak"] is False
     write_tables(t, exp.results_dir)
-    assert json.loads((exp.results_dir / "energy_summary.json").read_text(encoding="utf-8"))["n_runs"] == 1
+    written = json.loads((exp.results_dir / "energy_summary.json").read_text(encoding="utf-8"))
+    assert written["n_runs"] == 1 and written["at_bound"] == [] and written["weak"] is False
     assert (exp.results_dir / "energy_policy.csv").exists()
 
 
@@ -314,6 +316,15 @@ def test_energy_without_runs_of_the_regime_says_why(experiment):
     assert t["energy_runs"]["why_not"].tolist() == ["regime:awake"]      # b1은 cpu가 없는 깨움 체제 회차다
     assert set(t["energy_estimates"]["reason"]) == {"no_fit"}
     assert "추정하지 않음" in energy_line(t["energy_summary"])
+
+
+def test_energy_line_warns_about_weak_identification():
+    from analysis.run import energy_line
+    base = {"status": "fitted", "regime": "sleep", "n_runs": 4, "coef": {"base": 39.8, "requests": 0.0},
+            "loo_n": 0, "loo_total": 4, "condition": 3.8, "weak": False, "at_bound": []}
+    assert "주의" not in energy_line(base)                                    # 문제가 없으면 한 줄 그대로다
+    line = energy_line({**base, "condition": 275.04, "weak": True, "at_bound": ["requests"]})
+    assert "주의" in line and "조건수 275" in line and "계수가 0에 걸린 항: requests" in line
 
 
 def test_force_deletes_old_cache_even_when_new_response_is_all_fallback(experiment):

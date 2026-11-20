@@ -73,6 +73,10 @@ def test_energy_tables_end_to_end():
     assert (summary["loo_total"], summary["loo_n"]) == (10, 6)
     assert summary["methods"]["fixed_30s"] == 2
     assert summary["req_equiv_s"] == pytest.approx(3600 * summary["coef"]["requests"] / summary["coef"]["continuous"])
+    assert summary["condition"] < 30 and summary["weak"] is False and summary["at_bound"] == []
+    fit_rows = tables["energy_fit"].set_index("term")
+    assert fit_rows.loc["requests", "support_runs"] == 4 and fit_rows.loc["os_steps", "support_runs"] == 2
+    assert fit_rows.loc["base", "condition"] == pytest.approx(summary["condition"]) and (fit_rows["flags"] == "").all()
 
     est = tables["energy_estimates"]
     assert list(est.columns) == ESTIMATE_COLS
@@ -94,6 +98,24 @@ def test_energy_tables_end_to_end():
     row = paired[paired["baseline"] == "fixed_30s"].iloc[0]
     assert row["metric"] == "est_mah_per_h" and row["wins"] == 3               # 세 세션 모두 제안이 덜 쓴다
     assert not tables["energy_lomo"].empty and not tables["energy_fit"].empty
+
+
+def test_energy_tables_flag_a_weakly_identified_split():
+    # 걸음 정책 두 회차의 요청 수가 거의 같다(60·61): 측위 1회 비용과 걸음 센서 비용이 둘 다 '맞춤'으로 나오지만 분할은
+    # 엉터리다(측위 0 · 걸음 센서 21). 요약과 계수표가 그 사실을 드러낸다.
+    weak = [_battery("e1", "hourly", 1.0, noise=3.0), _battery("e2", "hourly", 1.0, noise=-4.0),
+            _battery("d1", "step_budget[os] e_m=50", 60.0, s=1, noise=4.0),
+            _battery("d2", "step_budget[os] e_m=50", 61.0, s=1, noise=-3.0)]
+    tables, summary = energy_tables(weak, [], None, CFG, STATS)
+    assert summary["status"] == "fitted" and summary["weak"] is True
+    assert summary["condition"] == pytest.approx(275.0, rel=0.01) and summary["at_bound"] == ["requests"]
+    assert summary["term_status"]["requests"] == "fitted" and summary["term_status"]["os_steps"] == "fitted"
+    flags = tables["energy_fit"].set_index("term")["flags"]
+    assert flags["requests"] == "weak · at_bound" and flags["os_steps"] == "weak" and flags["accel"] == ""
+    # 맞추기에 쓴 회차 4개 모두 근거: 측위 비용은 D 두 회차가 근거로 센다
+    assert tables["energy_fit"].set_index("term").loc["requests", "support_runs"] == 2
+    no_fit = energy_tables([], [], None, CFG, STATS)[1]
+    assert (no_fit["condition"], no_fit["weak"], no_fit["at_bound"]) == (None, False, [])
 
 
 def test_energy_tables_without_sleep_runs_keep_headers_and_explain():

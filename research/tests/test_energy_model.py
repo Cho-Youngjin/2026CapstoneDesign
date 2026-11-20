@@ -3,8 +3,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from analysis.energy_model import (bootstrap_fits, fit_energy, fit_table, leave_one_method_out, leave_one_out,
-                                   needed_terms, nnls, predict_energy)
+import analysis.energy_model as energy_model
+from analysis.energy_model import (FIT_COLS, WEAK_CONDITION, bootstrap_fits, fit_energy, fit_table,
+                                   leave_one_method_out, leave_one_out, needed_terms, nnls, predict_energy)
 
 # 참값: 기본 40 mAh/h, 측위 1회 0.25 mAh, 연속 측위 60 mAh/h, 걸음 센서(os) 5 mAh/h, 활동 인식 3 mAh/h
 TRUE = {"base": 40.0, "requests": 0.25, "continuous": 60.0, "os_steps": 5.0, "activity": 3.0}
@@ -99,8 +100,19 @@ def test_weights_follow_hours():
 
 def test_leave_one_out_and_method_out():
     runs = _runs()
-    loo = leave_one_out(runs)
-    assert len(loo) == 10 and loo["error"].abs().max() == pytest.approx(0, abs=1e-6)   # 잡음이 없으면 맞힌다
+    loo = leave_one_out(runs).set_index("session")
+    assert len(loo) == 10
+    # .max()는 NaN을 건너뛰므로(예전에는 10행 중 6행만 확인됐다) 행마다 이유와 값을 따로 확인한다.
+    # D·C는 회차가 둘뿐이라 하나를 빼면 걸음 센서·활동 인식 항의 근거가 1개 — 예측하지 못한다.
+    unidentified = {"d1": "unidentified:os_steps", "d2": "unidentified:os_steps",
+                    "c1": "unidentified:activity", "c2": "unidentified:activity"}
+    assert loo["reason"].dropna().to_dict() == unidentified
+    assert loo.loc[list(unidentified), "predicted"].isna().all() and loo.loc[list(unidentified), "error"].isna().all()
+    rest = loo.drop(index=list(unidentified))
+    assert len(rest) == 6 and rest["predicted"].notna().all() and rest["error"].notna().all()
+    assert rest["error"].abs().max() == pytest.approx(0, abs=1e-6)         # 잡음이 없으면 맞힌다
+    assert rest["predicted"].to_dict() == pytest.approx({"e1": 40.25, "e2": 40.25, "b1": 70.0, "b2": 69.5,
+                                                         "a1": 100.0, "a2": 100.0})
     one_a = runs[runs["session"] != "a2"]
     loo1 = leave_one_out(one_a).set_index("session")
     # 회차가 하나뿐인 a1을 빼도 c 회차들의 연속 측위 비율 차이로 continuous를 맞춰 예측한다
@@ -110,6 +122,25 @@ def test_leave_one_out_and_method_out():
     assert lomo.loc["step_budget[os] e_m=50", "reason"] == "unidentified:os_steps"
     assert lomo.loc["fixed_30s", "predicted"] == pytest.approx(lomo.loc["fixed_30s", "measured"])
     assert set(lomo.columns) >= {"n_runs", "rel_error"}
+    # 방식마다 이유와 값을 따로 확인한다(NaN이 빠진 채 통과하지 않게)
+    assert lomo["reason"].dropna().to_dict() == {"step_budget[os] e_m=50": "unidentified:os_steps",
+                                                 "activity_gated": "unidentified:activity"}
+    ok = lomo.drop(index=["step_budget[os] e_m=50", "activity_gated"])
+    assert ok["predicted"].to_dict() == pytest.approx({"continuous_10m": 100.0, "fixed_30s": 69.75, "hourly": 40.25})
+    assert lomo["n_runs"].to_dict() == {"activity_gated": 2, "continuous_10m": 2, "fixed_30s": 2, "hourly": 2,
+                                        "step_budget[os] e_m=50": 2}
+
+
+def test_loo_and_lomo_never_see_the_held_out_run():
+    # 잡음이 있는 두 회차(50·44)의 모델에서 하나를 빼면 남은 하나의 값이 그대로 예측이다. 뺀 회차가 맞추기에 새어 들면
+    # (시간 가중 평균 48 등) 두 값 사이가 나온다.
+    runs = pd.DataFrame([_run("e1", "hourly", hours=2.0, noise=10.0), _run("e2", "hourly_b", hours=1.0, noise=4.0)])
+    loo = leave_one_out(runs).set_index("session")
+    assert loo.loc["e1", "predicted"] == pytest.approx(44.0) and loo.loc["e1", "error"] == pytest.approx(-6.0)
+    assert loo.loc["e2", "predicted"] == pytest.approx(50.0) and loo.loc["e2", "rel_error"] == pytest.approx(6 / 44)
+    lomo = leave_one_method_out(runs).set_index("method")
+    assert lomo.loc["hourly", "predicted"] == pytest.approx(44.0)
+    assert lomo.loc["hourly_b", "predicted"] == pytest.approx(50.0)
 
 
 def test_fit_table_and_bootstrap():
@@ -125,3 +156,93 @@ def test_fit_table_and_bootstrap():
     again = bootstrap_fits(noisy, reps=30, seed=3)
     assert [f.coef["base"] for f in fits] == [f.coef["base"] for f in again]       # 시드가 같으면 같다
     assert bootstrap_fits(noisy.iloc[0:0], reps=5) == []
+
+
+def test_bootstrap_resamples_within_each_method_keeping_its_size(monkeypatch):
+    # 방식마다 회차 수 그대로(복원 추출), 다른 방식의 회차는 섞이지 않는다 — 맞추기로 넘어가는 표를 가로채 확인한다
+    seen = []
+    real = energy_model.fit_energy
+
+    def spy(frame, *args, **kwargs):
+        seen.append(frame)
+        return real(frame, *args, **kwargs)
+
+    monkeypatch.setattr(energy_model, "fit_energy", spy)
+    runs = _runs()
+    runs.loc[len(runs)] = _run("a3", "continuous_10m", continuous_share=1.0)        # 방식마다 회차 수가 같지 않게
+    bootstrap_fits(runs, reps=25, seed=7)
+    assert len(seen) == 25
+    original = runs.groupby("method")["session"].apply(set).to_dict()
+    for frame in seen:
+        assert frame.groupby("method").size().to_dict() == runs.groupby("method").size().to_dict()
+        for method, sessions in frame.groupby("method")["session"].apply(set).items():
+            assert sessions <= original[method]
+
+
+def test_min_support_counts_distinct_sessions_not_resampled_duplicates():
+    # 같은 D 회차를 두 번 뽑은 표본은 걸음 센서 근거가 회차 하나뿐이다 — 두 번 센 '2개'로 맞춘다고 하면 안 된다
+    base = _runs()
+    d1 = base[base["session"] == "d1"]
+    dup = pd.concat([base[~base["session"].isin(["d1", "d2"])], d1, d1], ignore_index=True)     # d1이 두 번, d2는 없다
+    assert (dup["session"] == "d1").sum() == 2 and not (dup["session"] == "d2").any()
+    fit = fit_energy(dup)
+    assert fit.status["os_steps"] == "unsupported" and "d1" not in fit.sessions
+    # 부트스트랩 표본에서도 항을 맞췄다면 서로 다른 회차가 min_support개 이상이다
+    fits = bootstrap_fits(_runs(), reps=60, seed=1)
+    assert any(f.status["os_steps"] == "unsupported" for f in fits)             # 같은 D를 두 번 뽑은 표본이 있다
+    for f in fits:
+        if f.status["os_steps"] == "fitted":
+            assert {"d1", "d2"} <= set(f.sessions)
+        for term in ("requests", "continuous", "os_steps", "activity"):
+            if f.status[term] == "fitted":
+                assert sum(f.support[term].values()) >= 2, term
+
+
+def test_support_columns_agree_with_status():
+    # 맞추기에 실제로 쓴 회차에서 센다: 못 맞춘 항은 근거 회차 0, 맞춘 항은 min_support 이상, base는 쓴 회차 전부
+    runs = pd.DataFrame([_run("e1", "hourly", 1.0), _run("e2", "hourly", 1.0),
+                         _run("d1", "d", 60.0, os_steps=1), _run("d2", "d", 60.0, os_steps=1)])
+    fit = fit_energy(runs)
+    t = fit_table(fit).set_index("term")
+    assert t.loc["requests", "status"] == "unsupported" and t.loc["requests", "support_runs"] == 0
+    assert t.loc["os_steps", "status"] == "collinear" and t.loc["os_steps", "support_runs"] == 0
+    assert t.loc["base", "support_runs"] == 2 and t.loc["base", "support_methods"] == "hourly(2)"
+    full = fit_table(fit_energy(_runs())).set_index("term")
+    assert full.loc["base", "support_runs"] == 10
+    assert full.loc["base", "support_methods"] == ("activity_gated(2) · continuous_10m(2) · fixed_30s(2) · "
+                                                   "hourly(2) · step_budget[os] e_m=50(2)")
+    for table in (t, full):
+        for term, row in table.iterrows():
+            if row["status"] == "fitted" and term != "base":
+                assert row["support_runs"] >= 2, term
+            elif row["status"] in ("unsupported", "collinear", "off"):
+                assert row["support_runs"] == 0 and row["support_methods"] == "", term
+
+
+def test_near_collinear_terms_are_flagged_weak_and_zero_coefficients_at_bound():
+    # D 두 회차의 요청 수가 거의 같으면(60·61) 측위 1회 비용과 걸음 센서 비용을 가를 근거가 거의 없다. 조건수 1e8에는 안
+    # 걸려 둘 다 맞췄다고 나오지만 분할은 엉터리다(측위 0·걸음 센서 20 — 참값은 0.25·5). 그 사실을 표에 드러낸다.
+    runs = pd.DataFrame([_run("e1", "hourly", 1.0, noise=3.0), _run("e2", "hourly", 1.0, noise=-4.0),
+                         _run("d1", "d", 60.0, os_steps=1, noise=4.0), _run("d2", "d", 61.0, os_steps=1, noise=-3.0)])
+    fit = fit_energy(runs)
+    assert fit.status["requests"] == "fitted" and fit.status["os_steps"] == "fitted"     # 일차종속 컷은 안 걸린다
+    assert fit.condition == pytest.approx(275.0, rel=0.01) and fit.weak and WEAK_CONDITION == 30.0
+    assert fit.coef["requests"] == 0.0 and fit.at_bound == ["requests"]
+    assert fit.coef["os_steps"] == pytest.approx(20.9, abs=0.1)
+    table = fit_table(fit)
+    assert list(table.columns) == FIT_COLS and {"condition", "flags"} <= set(FIT_COLS)
+    t = table.set_index("term")
+    assert t.loc["requests", "flags"] == "weak · at_bound" and t.loc["os_steps", "flags"] == "weak"
+    assert t.loc["base", "flags"] == "weak"
+    assert t.loc["requests", "condition"] == pytest.approx(fit.condition)
+    # 맞추지 않은 항(unsupported·off)에는 조건수도 표시도 없다
+    assert t.loc["accel", "flags"] == "" and pd.isna(t.loc["accel", "condition"])
+
+
+def test_well_conditioned_fit_has_no_flags():
+    fit = fit_energy(_runs())
+    assert fit.condition < WEAK_CONDITION and not fit.weak and fit.at_bound == []
+    t = fit_table(fit).set_index("term")
+    assert (t["flags"] == "").all() and t.loc["base", "condition"] == pytest.approx(fit.condition)
+    assert fit_energy(pd.DataFrame([_run("e1", "hourly", hours=2.0), _run("e2", "hourly", hours=1.0)])).condition \
+        == pytest.approx(1.0)                                                      # 상수항만이면 설계 열이 하나다

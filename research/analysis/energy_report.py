@@ -1,7 +1,7 @@
 """배터리 추정 모델 결과표(2026-11-21 배터리 추정 모델 설계 5장).
 
 energy_runs       배터리 회차마다 맞추기에 썼는지(안 썼으면 이유)·특징값·맞춘 값·한 회차 빼기(LOO) 예측
-energy_fit        항마다 계수·단위·상태·지지 회차
+energy_fit        항마다 계수·단위·상태·지지 회차(맞추기에 쓴 회차에서 센다)·조건수와 표시(weak·at_bound)
 energy_lomo       방식 하나 빼기(LOMO) — 재지 않은 방식을 추정하는 상황의 검증
 energy_estimates  재생(세션 × 설정)마다 특징값과 추정 시간당 mAh(못 내면 이유)
 energy_policy     설정마다 세션 평균 추정과 95% 구간(회차·세션 부트스트랩), 같은 이름의 실측
@@ -118,7 +118,10 @@ def summarize(fit, runs: pd.DataFrame, loo: pd.DataFrame, regime: str) -> dict:
            "coef": {} if fit is None else dict(fit.coef), "term_status": {} if fit is None else dict(fit.status),
            "loo_total": int(len(loo)), "loo_n": 0, "loo_mae": None, "loo_mean_abs_rel": None,
            "loo_max_abs_rel": None, "req_duration_s": None if fit is None else fit.req_duration_s,
-           "req_equiv_s": None}
+           "req_equiv_s": None,
+           # 식별 가능성: 맞춘 설계의 조건수(> 30이면 weak — 계수 분할을 믿기 어렵다)와 계수가 0에 걸린 맞춘 항
+           "condition": None if fit is None else fit.condition, "weak": False if fit is None else fit.weak,
+           "at_bound": [] if fit is None else fit.at_bound}
     ok = loo[loo["predicted"].notna()]
     if len(ok):
         rel = ok["rel_error"].astype(float).abs()

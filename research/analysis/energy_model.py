@@ -18,11 +18,17 @@ TERM_FEATURE = {"requests": "requests_per_h", "continuous": "continuous_share", 
                 "activity": "activity", "accel": "accel"}
 TERM_UNIT = {"base": "mAh/h", "requests": "mAh/요청", "continuous": "mAh/h(연속 측위 켜짐 1시간당)",
              "os_steps": "mAh/h", "activity": "mAh/h", "accel": "mAh/h"}
-FIT_COLS = ["term", "coef", "unit", "status", "support_runs", "support_methods"]
+FIT_COLS = ["term", "coef", "unit", "status", "support_runs", "support_methods", "condition", "flags"]
 LOO_COLS = ["session", "method", "measured", "predicted", "error", "rel_error", "reason"]
 LOMO_COLS = ["method", "n_runs", "measured", "predicted", "error", "rel_error", "reason"]
 MAX_NNLS_COLS = 8
 MAX_CONDITION = 1e8     # 열을 단위 길이로 맞춘 설계 행렬의 조건수가 이보다 크면 일차종속으로 본다
+# 위의 1e8은 '정확한' 일차종속만 잡는다. 거의 일차종속(예: 요청 수가 60·61회뿐인 두 회차로 측위 1회 비용과 걸음 센서
+# 비용을 가르는 경우)이면 항은 맞췄다고 나오는데 계수 분할은 잡음에 휘둘려 엉터리다(측위 0·걸음 센서 20 같은). 맞춘
+# 설계의 조건수(열 단위 길이)가 30을 넘으면 심한 다중공선성으로 보는 흔한 경험칙(Belsley·Kuh·Welsch)에 따라 그 맞추기에
+# 'weak'를 달아 표·요약에 드러낸다. 항을 빼지는 않는다 — 데이터가 모이기 전(수면 체제 회차가 아직 없을 때) 정한 값이다.
+WEAK_CONDITION = 30.0
+AT_BOUND = 1e-9         # 맞춘 계수가 이 이하면 0 이상 제약에 걸려 있다(at_bound) — 그 항의 근거가 없다는 신호
 # 시간당 이보다 적은 단발 측위(1시간 주기 E는 1~2회)는 측위 1회 비용을 따로 맞추지 못해도 상수항에 묻어 둔다 —
 # 측위 1회가 0.1~0.5 mAh라면 시간당 3 mAh 이하로, 기록 고정 소모(수십 mAh/h)에 비해 작다.
 NEGLIGIBLE_REQUESTS_PER_H = 6.0
@@ -58,13 +64,30 @@ class EnergyFit:
     regime: str
     coef: dict              # 맞춘 항(대체한 항 포함)의 계수. base는 늘 있다
     status: dict            # 항마다 fitted | fallback | unsupported | collinear | off
-    support: dict           # 항마다 {방식: 그 항이 꼭 필요한 회차 수}(맞추기 후보 회차 전체에서 센다)
-    sessions: list          # 실제로 맞추기에 들어간 회차(세션 id)
+    support: dict           # 항마다 {방식: 그 항이 꼭 필요한 회차 수}. 실제로 맞추기에 쓴 회차에서 센다(status와 어긋나지 않게)
+    sessions: list          # 실제로 맞추기에 들어간 회차(세션 id, 서로 다른 것만)
     req_duration_s: float | None    # 폰 단발 측위 요청의 평균 대기(초, 요청 수 가중). 대체 계수와 해석에 쓴다
+    condition: float | None = None  # 맞춘 설계 행렬(열을 단위 길이로)의 조건수. 상수항만이면 1
 
     @property
     def n_runs(self) -> int:
         return len(self.sessions)
+
+    @property
+    def weak(self) -> bool:
+        """조건수가 WEAK_CONDITION을 넘는다 — 맞춘 항들의 계수 분할을 믿기 어렵다(항 전체에 걸친 판정)."""
+        return self.condition is not None and self.condition > WEAK_CONDITION
+
+    def term_flags(self, term: str) -> list:
+        """맞춘 항에 달 표시: weak(맞추기 전체가 약함), at_bound(계수가 0 이상 제약의 0에 걸림). 못 맞춘 항은 없다."""
+        if self.status.get(term) != "fitted":
+            return []
+        return (["weak"] if self.weak else []) + (["at_bound"] if self.coef[term] <= AT_BOUND else [])
+
+    @property
+    def at_bound(self) -> list:
+        """계수가 0에 걸린 맞춘 항(TERMS 순서)."""
+        return [t for t in TERMS if "at_bound" in self.term_flags(t)]
 
 
 def _value(row: Mapping, key: str) -> float:
@@ -103,9 +126,13 @@ def fit_energy(runs: pd.DataFrame, regime: str = "sleep", min_support: int = 2) 
     회차마다 꼭 필요한 항(needed_terms)이 모두 맞춘 항 안에 있어야 그 회차를 쓴다 — 설명하지 못하는 몫(예: 걸음 센서
     항을 못 맞췄는데 D 회차를 넣으면 그 몫이 상수항에 섞인다)이 다른 계수를 오염시키지 않게 한다. 아래를 더 바뀌지
     않을 때까지 되풀이한다.
-    - 항이 꼭 필요한 회차가 min_support개보다 적으면 그 항을 뺀다(unsupported).
+    - 항이 꼭 필요한 회차가 min_support개보다 적으면 그 항을 뺀다(unsupported). 회차는 서로 다른 세션으로 센다 —
+      부트스트랩이 같은 회차를 두 번 뽑아도 근거는 하나다.
     - 남은 항들이 일차종속이면(가중 설계 행렬의 조건수 > MAX_CONDITION) 그 항이 꼭 필요한 회차가 가장 적은 항부터
       뺀다(collinear). 상수항은 빼지 않는다.
+    맞춘 설계의 조건수는 condition에 남긴다. WEAK_CONDITION을 넘으면 항은 그대로 두고 weak 표시만 한다(거의 일차종속).
+    support는 위 되풀이가 끝난 뒤 실제로 맞추기에 쓴 회차에서 센다 — 못 맞춘 항은 근거 회차가 0으로 status와 어긋나지
+    않는다(그 항이 필요해서 빠진 회차는 energy_runs의 why_not에 남는다).
     수면 체제에서는 accel 항을 처음부터 넣지 않는다(off) — 가속도 감지기 정책은 폰에서 깨움 체제로만 돈다.
     가중치는 회차 시간(h)이다(짧은 회차일수록 전하량 계단 3.7mAh 오차가 커서 덜 믿는다). 계수는 모두 0 이상(nnls).
     requests를 못 맞췄는데 continuous는 맞췄고 폰의 평균 측위 대기를 알면, 'GNSS가 켜진 시간이 같으면 비용도 같다'고
@@ -116,30 +143,37 @@ def fit_energy(runs: pd.DataFrame, regime: str = "sleep", min_support: int = 2) 
         return None
     runs = runs.reset_index(drop=True)
     needs = [needed_terms(r) for _, r in runs.iterrows()]
-    support = {t: {} for t in TERM_FEATURE}
-    for method, need in zip(runs["method"], needs):
-        for t in need:
-            support[t][str(method)] = support[t].get(str(method), 0) + 1
+    sessions = runs["session"].astype(str).tolist()
     status = {"accel": "off"} if regime == "sleep" else {}
     active = [t for t in TERMS[1:] if t not in status]
     while True:
         keep = [i for i, need in enumerate(needs) if need <= set(active)]
-        count = {t: sum(1 for i in keep if t in needs[i]) for t in active}
-        weak = [t for t in active if count[t] < min_support]
-        if weak:
-            for t in weak:
+        count = {t: len({sessions[i] for i in keep if t in needs[i]}) for t in active}
+        lacking = [t for t in active if count[t] < min_support]
+        if lacking:
+            for t in lacking:
                 active.remove(t)
                 status[t] = "unsupported"
             continue
         if not keep:
             return None
         rows = runs.iloc[keep]
-        if active and _condition(_design(rows, active)) > MAX_CONDITION:
+        condition = _condition(_design(rows, active))
+        if active and condition > MAX_CONDITION:
             t = min(active, key=lambda term: (count[term], -TERMS.index(term)))
             active.remove(t)
             status[t] = "collinear"
             continue
         break
+    # 맞추기에 쓴 회차에서 항마다 방식별 근거 회차(서로 다른 세션)를 센다. base는 쓴 회차 전부가 근거다.
+    support = {t: {} for t in ["base", *TERM_FEATURE]}
+    counted = set()
+    for i in keep:
+        for t in {"base", *needs[i]}:
+            if (t, sessions[i]) not in counted:
+                counted.add((t, sessions[i]))
+                method = str(runs.loc[i, "method"])
+                support[t][method] = support[t].get(method, 0) + 1
     x = nnls(_design(rows, active), rows["mah_per_h"].to_numpy(dtype=float) * np.sqrt(rows["hours"].to_numpy(float)))
     coef = {"base": float(x[0]), **{t: float(v) for t, v in zip(active, x[1:])}}
     status.update({"base": "fitted", **{t: "fitted" for t in active}})
@@ -151,7 +185,8 @@ def fit_energy(runs: pd.DataFrame, regime: str = "sleep", min_support: int = 2) 
         coef["requests"] = coef["continuous"] * req_duration / 3600
         status["requests"] = "fallback"
     return EnergyFit(regime=regime, coef=coef, status=status, support=support,
-                     sessions=[str(s) for s in rows["session"]], req_duration_s=req_duration)
+                     sessions=list(dict.fromkeys(sessions[i] for i in keep)), req_duration_s=req_duration,
+                     condition=float(condition))
 
 
 def predict_energy(fit: EnergyFit | None, row: Mapping) -> tuple[float | None, str | None]:
@@ -170,17 +205,21 @@ def predict_energy(fit: EnergyFit | None, row: Mapping) -> tuple[float | None, s
 
 
 def fit_table(fit: EnergyFit | None) -> pd.DataFrame:
-    """항마다 계수·단위·상태·지지 회차(방식별 수)."""
+    """항마다 계수·단위·상태·지지 회차(방식별 수)·조건수·표시. 지지 회차는 맞추기에 쓴 회차에서 센다(못 맞춘 항은 0).
+    조건수는 맞춘 설계 전체의 값이라 맞춘 항(fitted)에 같은 값이 놓이고, flags는 weak(조건수 > WEAK_CONDITION)와
+    at_bound(계수가 0 이상 제약의 0에 걸림)를 ' · '로 잇는다. 못 맞춘 항은 둘 다 비운다."""
     if fit is None:
         return pd.DataFrame(columns=FIT_COLS)
     rows = []
     for term in TERMS:
-        sup = {} if term == "base" else fit.support.get(term, {})
+        sup = fit.support.get(term, {})
+        fitted = fit.status.get(term) == "fitted"
         rows.append({"term": term, "coef": fit.coef.get(term), "unit": TERM_UNIT[term],
                      "status": fit.status.get(term),
-                     "support_runs": fit.n_runs if term == "base" else sum(sup.values()),
-                     "support_methods": "모든 회차" if term == "base" else
-                     " · ".join(f"{m}({n})" for m, n in sorted(sup.items()))})
+                     "support_runs": sum(sup.values()),
+                     "support_methods": " · ".join(f"{m}({n})" for m, n in sorted(sup.items())),
+                     "condition": fit.condition if fitted else None,
+                     "flags": " · ".join(fit.term_flags(term))})
     return pd.DataFrame(rows, columns=FIT_COLS)
 
 
