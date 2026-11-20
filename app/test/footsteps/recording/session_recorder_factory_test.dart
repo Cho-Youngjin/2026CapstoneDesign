@@ -5,7 +5,11 @@ import 'package:app/features/footsteps/recording/recording_config.dart';
 import 'package:app/features/footsteps/recording/recording_mode.dart';
 import 'package:app/features/footsteps/recording/session_meta.dart';
 import 'package:app/features/footsteps/recording/session_recorder_factory.dart';
+import 'package:device_probe/device_probe.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+
+import 'sleep/fake_wake_api.dart';
 
 void main() {
   late Directory dir;
@@ -52,5 +56,41 @@ void main() {
       throwsArgumentError,
     );
     expect(dir.listSync(), isEmpty);
+  });
+
+  RecordingConfig policyConfig(Directory at, PolicyChoice choice) =>
+      RecordingConfig(mode: RecordingMode.policy, sessionDir: at.path, carryInitial: 'hand', policy: choice);
+
+  test('수면 체제는 시작 전 점검에 걸리면 파일을 만들기 전에 이유를 모아 멈춘다', () async {
+    final wake = FakeWakeApi()
+      ..caps = const WakeCapabilities(canScheduleExactAlarms: false, ignoringBatteryOptimizations: false);
+
+    await expectLater(
+      openSessionRecorder(policyConfig(dir, const PolicyChoice(policyId: 'step_budget', detectorId: 'os')), dir,
+          clock: DateTime.now, onError: (SessionError _) {}, wake: wake),
+      throwsA(isA<StateError>().having(
+          (e) => e.message, 'message', allOf(contains('정확 알람'), contains('배터리 최적화'), contains('걸음 센서')))),
+    );
+    expect(dir.listSync(), isEmpty);
+  });
+
+  test('수면 체제가 점검을 통과하면 wakes.csv까지 열고, 가속도 감지기 정책은 점검 없이 깨움 체제로 연다', () async {
+    final wake = FakeWakeApi();
+    final sleeping = await openSessionRecorder(
+        policyConfig(dir, const PolicyChoice(policyId: 'fixed_30s', detectorId: 'os')), dir,
+        clock: DateTime.now, onError: (SessionError _) {}, wake: wake);
+    expect(wake.log, ['capabilities']);
+    expect(File(p.join(dir.path, 'wakes.csv')).existsSync(), isTrue);
+    await sleeping.stop();
+
+    final awakeDir = await Directory.systemTemp.createTemp('session_recorder_factory_awake');
+    addTearDown(() => awakeDir.delete(recursive: true));
+    final awakeWake = FakeWakeApi();
+    final awake = await openSessionRecorder(
+        policyConfig(awakeDir, const PolicyChoice(policyId: 'step_budget', detectorId: 'adaptive')), awakeDir,
+        clock: DateTime.now, onError: (SessionError _) {}, wake: awakeWake);
+    expect(awakeWake.log, isEmpty);
+    expect(File(p.join(awakeDir.path, 'wakes.csv')).existsSync(), isFalse);
+    await awake.stop();
   });
 }

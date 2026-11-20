@@ -8,9 +8,12 @@ import 'package:app/features/footsteps/recording/policy_recorder.dart';
 import 'package:app/features/footsteps/recording/policy_session_files.dart';
 import 'package:app/features/footsteps/recording/sensor_samples.dart';
 import 'package:app/features/footsteps/recording/session_meta.dart';
+import 'package:device_probe/device_probe.dart' show StepEvent, WakeSignal;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:footstep_core/footstep_core.dart';
 import 'package:path/path.dart' as p;
+
+import 'sleep/fake_wake_api.dart';
 
 class _FakeSources implements SensorSources {
   _FakeSources(this.clock);
@@ -97,6 +100,18 @@ class _ThrowingPolicy implements CollectionPolicy {
 
   @override
   List<PolicyAction> onEvent(PolicyEvent event, PolicyContext ctx) => const [];
+}
+
+/// 시험에서 짧은 깨움·fallback 타이머가 실제로 울리지 않게 하는 대역.
+class _IdleTimer implements Timer {
+  @override
+  bool get isActive => false;
+
+  @override
+  int get tick => 0;
+
+  @override
+  void cancel() {}
 }
 
 Future<void> _settle() => Future<void>.delayed(Duration.zero);
@@ -330,5 +345,131 @@ void main() {
     await r.stop();
     expect(sources.accelController.hasListener, isFalse);
     await r.stop();
+  });
+
+  group('수면 체제', () {
+    late FakeWakeApi wake;
+
+    Future<PolicyRecorder> sleeping(PolicyChoice choice) async {
+      files = await PolicySessionFiles.open(dir, sleep: true);
+      return PolicyRecorder.sleeping(
+        sources: sources,
+        files: files,
+        clock: () => now,
+        onError: errors.add,
+        policy: createPolicy(choice.policyId, choice.policyParams),
+        detector: createDetector(choice.detectorId, choice.detectorParams),
+        location: location,
+        wake: wake,
+        needs: PolicySensorNeeds.of(choice),
+        startTimer: (_, _) => _IdleTimer(),
+      );
+    }
+
+    setUp(() => wake = FakeWakeApi());
+
+    test('알람 등록 → 걸음 센서 → 실행기 → 배터리 → 첫 알람 순으로 시작하고, pedometer는 듣지 않는다', () async {
+      final r = await sleeping(const PolicyChoice(policyId: 'step_budget', detectorId: 'os'));
+      await r.start();
+      final t0 = now.millisecondsSinceEpoch;
+
+      expect(wake.log.where((line) => !line.startsWith('arm:')), [
+        'register',
+        'startSteps:true:true',
+        'acquire:footstep:fix:25000', // step_budget은 시작하자마자 잰다: 제한 15초 + 10초
+      ]);
+      expect(wake.log.last, 'arm:${t0 + 5000}'); // 걸음 확인 5초(위치 요청 감시 20초·배터리 30초보다 먼저)
+      expect(sources.stepsController.hasListener, isFalse);
+      expect(sources.batteryReads, 1);
+      expect(lines('wakes.csv'), ['t_ms,reason,scheduled_ms,delay_ms,steps,oldest_step_lag_ms,held_ms']);
+    });
+
+    test('알람의 걸음 센서 값은 이벤트 시각으로 실행기에 가고, 깰 때마다 wakes.csv에 한 줄 쓴다', () async {
+      final r = await sleeping(const PolicyChoice(policyId: 'step_budget', detectorId: 'os'));
+      await r.start();
+      final t0 = now.millisecondsSinceEpoch;
+
+      now = now.add(const Duration(seconds: 5));
+      await wake.onWake!(WakeSignal(firedAtMs: t0 + 5000, scheduledAtMs: t0 + 5000, steps: [
+        StepEvent(kind: StepEvent.counter, value: 100, tMs: t0 + 1000),
+        StepEvent(kind: StepEvent.counter, value: 112, tMs: t0 + 4000),
+      ]));
+
+      expect(r.status.stepsSinceFix, 12);
+      expect(lines('wakes.csv').skip(1), ['${t0 + 5000},alarm,${t0 + 5000},0,2,4000,0']);
+      expect(r.status.rowCounts['wakes.csv'], 1);
+    });
+
+    test('측위 결과를 처리하고 다음 알람을 다시 건 뒤에 footstep:fix를 놓는다', () async {
+      final r = await sleeping(const PolicyChoice(policyId: 'fixed_30s', detectorId: 'os'));
+      await r.start();
+      final t0 = now.millisecondsSinceEpoch;
+      // 걸음을 쓰지 않아 걸음 센서를 켜지 않는다. 위치 요청 감시(20초)가 가장 이르다.
+      expect(wake.log.where((line) => !line.startsWith('arm:')), ['register', 'acquire:footstep:fix:25000']);
+      expect(wake.log.last, 'arm:${t0 + 20000}');
+      wake.log.clear();
+
+      now = now.add(const Duration(seconds: 3));
+      location.requests.single
+          .complete(Fix(tMs: now.millisecondsSinceEpoch, lat: 37.5665, lng: 126.978, accuracyM: 6.5));
+      await _settle();
+      await pumpEventQueue();
+
+      final release = wake.log.indexOf('release:footstep:fix');
+      expect(release, greaterThan(0));
+      expect(wake.log.sublist(0, release), everyElement(startsWith('arm:')));
+      expect(wake.log.last, 'release:footstep:fix');
+      expect(wake.log[release - 1], 'arm:${t0 + 30000}'); // 감시가 풀려 다음 예약(30초 측위·배터리)에 다시 건다
+      expect(r.status.rowCounts['fixes.csv'], 1);
+    });
+
+    test('tick(깨어 있을 때만 오는 repeat)은 배터리를 읽지 않고 쓰기만 하며, 10초 넘게 밀린 알람은 대신 돌린다', () async {
+      final r = await sleeping(const PolicyChoice(policyId: 'step_budget', detectorId: 'os'));
+      await r.start();
+      r.mark(Mark(at: now, kind: MarkKind.board, value: 'bus'));
+
+      now = now.add(const Duration(seconds: 3));
+      await r.tick();
+      expect(sources.batteryReads, 1);
+      expect(lines('marks.csv'), hasLength(2)); // 쓰기는 한다
+      expect(lines('wakes.csv'), hasLength(1));
+
+      now = now.add(const Duration(seconds: 13)); // 5초 알람이 16초째 오지 않았다
+      await r.tick();
+      expect(errors.map((e) => e.message), contains(startsWith('missed alarm')));
+      expect(lines('wakes.csv').skip(1).single.split(',')[1], 'missed');
+    });
+
+    test('stop은 알람·걸음 센서·wakelock을 먼저 거두고(그 뒤 다시 걸지 않는다) summary.json을 쓴다', () async {
+      final r = await sleeping(const PolicyChoice(policyId: 'step_budget', detectorId: 'os'));
+      await r.start();
+      wake.log.clear();
+
+      now = now.add(const Duration(minutes: 1));
+      await r.stop();
+      await pumpEventQueue();
+
+      // stopSteps가 네이티브 걸음 버퍼를 비우므로 그 전에 마지막 걸음을 꺼낸다(WakeCycle.stop).
+      expect(wake.log, ['disarm', 'drainSteps', 'stopSteps', 'releaseAll', 'unregister']);
+      expect(File(p.join(dir.path, 'summary.json')).existsSync(), isTrue);
+    });
+
+    test('수면 체제는 wakes.csv를 연 세션 파일로만 만든다', () async {
+      files = await PolicySessionFiles.open(dir);
+      expect(
+        () => PolicyRecorder.sleeping(
+          sources: sources,
+          files: files,
+          clock: () => now,
+          onError: errors.add,
+          policy: createPolicy('hourly'),
+          detector: createDetector('os'),
+          location: location,
+          wake: wake,
+          needs: PolicySensorNeeds.of(const PolicyChoice(policyId: 'hourly', detectorId: 'os')),
+        ),
+        throwsArgumentError,
+      );
+    });
   });
 }
