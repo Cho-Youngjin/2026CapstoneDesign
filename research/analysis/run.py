@@ -302,6 +302,14 @@ def energy_line(summary: dict) -> str:
     return f"[energy] {summary['regime']} 체제 회차 {summary['n_runs']}개로 맞춤 — {coef}; {loo}{note}"
 
 
+def stride_line(choice: dict) -> str:
+    """보폭 학습 pilot 규칙 한 줄 요약(콘솔). 견주지 못해 기본값을 둔 경우는 규칙이 고른 것처럼 읽히지 않게 따로 쓴다."""
+    if choice["decided_by"] == "no_comparison":
+        return (f"[stride] pilot 규칙이 견주지 못했다(쌍 수: 고정판 {choice['pilot_pairs_fixed']}·학습판 "
+                f"{choice['pilot_pairs_learn']}) — 고른 것이 아니라 기본 학습판을 둔다: {choice['chosen_run']}")
+    return f"[stride] pilot 규칙으로 고른 학습판: {choice['chosen_run']} — {choice['reason']}"
+
+
 def _print_summary(tables: dict) -> None:
     p = tables["path_metrics"]
     if not p.empty:
@@ -313,8 +321,7 @@ def _print_summary(tables: dict) -> None:
     if "energy_summary" in tables:
         print("\n" + energy_line(tables["energy_summary"]))
     if "stride_choice" in tables:
-        choice = tables["stride_choice"]
-        print(f"\n[stride] pilot 규칙으로 고른 학습판: {choice['chosen_run']} — {choice['reason']}")
+        print("\n" + stride_line(tables["stride_choice"]))
     if not tables["skipped"].empty:
         print(f"\n건너뜀 {len(tables['skipped'])}건 (skipped.csv)")
 

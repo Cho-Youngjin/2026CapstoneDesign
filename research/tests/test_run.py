@@ -405,19 +405,37 @@ def test_stride_tables_for_step_budget_runs(experiment):
     cfg = experiment.base / "experiments.yaml"
     text = cfg.read_text(encoding="utf-8").replace(
         "runs:\n  - policy: fixed_1m\n",
-        "runs:\n  - policy: fixed_1m\n  - policy: step_budget\n    params: {e_m: 50, stride_learn: [false, true]}\n")
+        "runs:\n  - policy: fixed_1m\n  - policy: step_budget\n    params: {e_m: 50, stride_learn: [false, true]}\n"
+        "  - policy: step_budget\n    params: {e_m: 50, stride_learn: true, stride_q: 0.9}\n")
     cfg.write_text(text + "stride: {fixed_run: 'step_budget[os] e_m=50 stride_learn=false', "
-                          "learn_run: 'step_budget[os] e_m=50 stride_learn=true', fallback_run: x}\n",
+                          "learn_run: 'step_budget[os] e_m=50 stride_learn=true', "
+                          "fallback_run: 'step_budget[os] e_m=50 stride_learn=true stride_q=0.9'}\n",
                    encoding="utf-8")
     exp = load_experiment(cfg)
     t = run_experiment(exp, FakeCli(), client=None)
     s = t["stride_runs"]
-    assert s["run"].tolist() == ["step_budget[os] e_m=50 stride_learn=false", "step_budget[os] e_m=50 stride_learn=true"]
-    assert s["stride_learn"].tolist() == [False, True] and s["pairs"].tolist() == [0, 0]   # 가짜 측위는 10걸음씩
+    assert s["run"].tolist() == ["step_budget[os] e_m=50 stride_learn=false", "step_budget[os] e_m=50 stride_learn=true",
+                                 "step_budget[os] e_m=50 stride_learn=true stride_q=0.9"]
+    assert s["stride_learn"].tolist() == [False, True, True] and s["pairs"].tolist() == [0, 0, 0]   # 가짜 측위는 10걸음씩
     assert t["stride_choice"]["chosen_run"] == "step_budget[os] e_m=50 stride_learn=true"
     write_tables(t, exp.results_dir)
     choice = json.loads((exp.results_dir / "stride_choice.json").read_text(encoding="utf-8"))
     assert choice["pilot_sessions"] == ["p1"] and choice["pilot_pairs_learn"] == 0
+    # 쌍이 없어 규칙이 견주지 못했다는 것과 사후 결정 밝힘이 결과 파일에 남는다
+    assert choice["decided_by"] == "no_comparison" and "모든 세션" in choice["note"]
+
+
+def test_stride_line_tells_the_rule_choice_from_the_default():
+    from analysis.run import stride_line
+    base = {"chosen_run": "learn", "reason": "학습판 초과율이 고정판보다 0.043 높다(≤ 0.05)", "pilot_pairs_fixed": 40,
+            "pilot_pairs_learn": 38}
+    rule = stride_line({**base, "decided_by": "rule"})
+    assert rule.startswith("[stride] pilot 규칙으로 고른 학습판: learn") and "0.043 높다" in rule
+    default = stride_line({**base, "decided_by": "no_comparison", "reason": "pilot 보행 예산 측위 쌍이 없어 견주지 못했다 — 기본 학습판",
+                           "pilot_pairs_fixed": 0, "pilot_pairs_learn": 12})
+    # 규칙이 골랐다고 읽히면 안 된다: 견주지 못했고 기본 학습판을 그대로 둔다는 것, 쌍 수가 보인다
+    assert "견주지 못했다" in default and "고른 것이 아니라" in default and "learn" in default
+    assert "고정판 0" in default and "학습판 12" in default and "규칙으로 고른" not in default
 
 
 def test_force_deletes_old_cache_even_when_new_response_is_all_fallback(experiment):
