@@ -23,8 +23,12 @@ STILL_MIN_MS = 600_000
 
 
 def regime(meta: dict) -> str:
-    """기록 체제(2026-11-20 수면 체제 설계 7장): meta.json의 cpu.mode. cpu가 없는 예전 세션은 깨움(awake)이다."""
-    return str((meta.get("cpu") or {}).get("mode") or AWAKE)
+    """기록 체제(2026-11-20 수면 체제 설계 7장): meta.json의 cpu.mode. cpu가 없는 예전 세션은 깨움(awake)이다.
+    cpu가 dict가 아닌 깨진 meta도 없을 때처럼 awake로 읽는다 — AttributeError는 run.py의 SESSION_ERRORS에 없어 배치 전체가 멈춘다."""
+    cpu = meta.get("cpu")
+    if not isinstance(cpu, dict):
+        return AWAKE
+    return str(cpu.get("mode") or AWAKE)
 
 
 def exclusion_reason(meta: dict) -> str | None:

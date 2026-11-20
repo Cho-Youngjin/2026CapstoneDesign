@@ -229,6 +229,12 @@ def test_regime_and_fallback_exclusion():
     assert exclusion_reason({"errors": [{"message": "missed alarm: 예약 …"}]}) is None
 
 
+def test_regime_reads_non_dict_cpu_as_awake():
+    """깨진 meta(cpu가 dict가 아님)도 배치 전체를 멈추지 않고, 없을 때처럼 깨움 체제로 읽는다."""
+    for cpu in ("sleep", ["sleep"], True, 1):
+        assert regime({"cpu": cpu}) == "awake"
+
+
 def test_battery_run_marks_regime_and_blanks_current_for_sleep(tmp_path):
     rows = [[T0 + k * H // 2, 3_700_000 - k * 3_700, -150, 88, 30, 0] for k in range(4)]
     policy = {"policyId": "hourly", "detectorId": "os"}
