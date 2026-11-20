@@ -401,6 +401,25 @@ def test_missing_eval_features_do_not_switch_the_energy_scope_to_pilot(experimen
     assert pol.loc["fixed_1m", "scope"] == "eval" and pol.loc["fixed_1m", "interval_reason"] == "no_features"
 
 
+def test_stride_tables_for_step_budget_runs(experiment):
+    cfg = experiment.base / "experiments.yaml"
+    text = cfg.read_text(encoding="utf-8").replace(
+        "runs:\n  - policy: fixed_1m\n",
+        "runs:\n  - policy: fixed_1m\n  - policy: step_budget\n    params: {e_m: 50, stride_learn: [false, true]}\n")
+    cfg.write_text(text + "stride: {fixed_run: 'step_budget[os] e_m=50 stride_learn=false', "
+                          "learn_run: 'step_budget[os] e_m=50 stride_learn=true', fallback_run: x}\n",
+                   encoding="utf-8")
+    exp = load_experiment(cfg)
+    t = run_experiment(exp, FakeCli(), client=None)
+    s = t["stride_runs"]
+    assert s["run"].tolist() == ["step_budget[os] e_m=50 stride_learn=false", "step_budget[os] e_m=50 stride_learn=true"]
+    assert s["stride_learn"].tolist() == [False, True] and s["pairs"].tolist() == [0, 0]   # 가짜 측위는 10걸음씩
+    assert t["stride_choice"]["chosen_run"] == "step_budget[os] e_m=50 stride_learn=true"
+    write_tables(t, exp.results_dir)
+    choice = json.loads((exp.results_dir / "stride_choice.json").read_text(encoding="utf-8"))
+    assert choice["pilot_sessions"] == ["p1"] and choice["pilot_pairs_learn"] == 0
+
+
 def test_force_deletes_old_cache_even_when_new_response_is_all_fallback(experiment):
     experiment.reconstruct["methods"] = [{"name": "osrm_match_radius", "method": "osrm_match_radius", "hmm": None}]
     cache = experiment.results_dir / "recon" / "p1" / "fixed_1m-os-ttff0" / "osrm_match_radius.json"

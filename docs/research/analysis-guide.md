@@ -81,6 +81,7 @@ cd research
 | `battery_summary.csv` | 방식·체제마다 n, 계단 맞춤 회차 수(`n_aligned`), 시간당 mAh 평균·표준편차·부트스트랩 95% 구간(`_lo`·`_hi`), 기준 방식(`battery.baseline`)의 같은 체제 평균을 뺀 값(`net_mah_per_h`), 체류 소모 평균, 하루 예상 소모(`day_mah` = 이동 × `battery.day.moving_h` + 체류 × `still_h`), 전류 평균, 앱 GPS 시간 평균 |
 | `paired_stats.csv` | 같은 세션에서 `stats.target`(제안 방식)과 각 재생을 짝지은 비교: 지표마다 세션 수, 이긴·진·비긴 세션 수, 부호 검정 p(정확 이항, 양측), 평균, 평균 비율(제안 ÷ 기준)과 부트스트랩 95% 구간, 중앙값 차이(기준 − 제안, 양수 = 제안이 좋다)와 구간. `stats.use`의 세션만 쓴다 |
 | `energy_runs.csv`·`energy_fit.csv`·`energy_lomo.csv`·`energy_estimates.csv`·`energy_policy.csv`·`energy_paired.csv`·`energy_summary.json` | 배터리 추정 모델(10절) — `experiments.yaml`에 `energy` 블록이 있을 때만 |
+| `stride_runs.csv`·`stride_choice.json` | 보폭 학습 평가(11절) — `stride` 블록이 있을 때만 |
 | `skipped.csv` | 건너뛴 세션·재생·복원과 이유 |
 | `figures/` | `1_tradeoff_fixes.png`·`1_tradeoff_mah.png`(배터리–오차 곡선), `2_battery.png`, `3_stay_f1.png`, `4_steps.png`, `5_reconstruct.png`, `6_tradeoff_energy.png`(배터리 추정–오차, 10절) — 값이 있는 것만 |
 
@@ -156,3 +157,21 @@ cd research
   - 그림 6은 구간이 없는 추정을 빈 마름모로 그리고 범례에 '구간 없음'을 적는다(폭 0짜리 막대는 좁은 구간처럼 보이기 때문이다).
 - 구간은 회차·세션을 다시 뽑은 변동만 담는다. `energy_paired.csv`의 구간은 세션 변동만이고 계수의 불확실성은 들어 있지 않다.
 - 값이 빠진 행: `energy_estimates.csv`의 `reason = no_features`는 그 재생의 특징값을 세지 못한 것이다(0으로 채워 추정하지 않는다). 못 센 재생도 행은 남고 `skipped.csv`에 `what = <설정> / energy` 줄이 짝으로 남는다 — 평가용 재생이 전부 못 세도 정책표의 범위(`scope`)는 평가용 그대로다. `energy_runs.csv`의 `why_not`에는 `no_rate`(시간당 mAh가 없거나 무한대)·`bad_hours`(시간이 무한대)도 나온다. 폰 회차의 특징값을 못 세면 `skipped.csv`에 `what = energy` 줄이 남는다(`battery_runs.csv` 행은 그대로다).
+
+## 11. 보폭 학습 평가 (2026-11-21)
+
+설계는 `docs/superpowers/specs/2026-11-21-stride-learning-design.md`다. `step_budget`에 `stride_learn=true`를 주면 보행 예산의
+보폭을 정책이 잰 측위로 배운다(재생 전용, 폰 수집은 고정 보폭). `experiments.yaml`에 `stride` 블록이 있을 때 아래가 나온다.
+
+- `stride_runs.csv`: step_budget 재생마다 E·처음 보폭·학습 여부·분위수, 배운 보폭(`learned_m`)·표본 수(`samples`), 측위 수, 예산 맞춤
+  — 이웃한 두 단발 측위가 모두 보행 상태이고 뒤 측위까지 20걸음 이상·120초 안·두 오차 20m 이하인 쌍(`pairs`)에서 (앞 측위 오차 +
+  두 측위 사이 직선거리) ÷ E의 중앙값(`ratio_median`)·90백분위(`ratio_p90`)·1을 넘은 비율(`exceed_rate`). 초과율이 높을수록 보폭을
+  실제보다 작게 잡았다는 뜻이다.
+- `stride_choice.json`: **pilot 세션만** 보고 고른 학습판. 학습판(분위수 0.75)의 pilot 초과율이 고정판보다 `max_extra_exceed`(0.05)
+  넘게 높으면 `fallback_run`(분위수 0.9)을 고른다. 고른 판이 `learn_run`이 아니면 `stats.target`·`energy.plot_extra_runs`와 본 비교
+  재생(E 25·50·100)의 분위수를 그 판으로 바꿔 다시 돈다.
+- 학습판 대 고정판의 세션 짝 비교는 `paired_stats.csv`(`stats.target`에 학습판이 있다)와 `energy_paired.csv`(추정 배터리)에 있다.
+- 처음 보폭을 틀리게 둔 재생(`stride_m=0.6·0.9`)으로 고정판과 학습판의 흔들림을 견준다(설계 5장).
+- 밝혀 둘 것: 예산 맞춤의 쌍 조건(20걸음·120초·오차 20m)은 첫 실행(모든 세션 출력)을 본 뒤, 걸음 예산과 상관없는 쌍(멈춤 확인·큰 오차)을
+  빼려고 정했다. 평가 지표 정의를 전체 자료를 보고 다듬은 것이므로 보고서에 그렇게 적는다(설계 6장). 정책·추정기의 값과 pilot 규칙은
+  그 출력을 보고 바꾸지 않았다.

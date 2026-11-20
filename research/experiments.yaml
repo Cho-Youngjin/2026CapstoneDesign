@@ -66,6 +66,22 @@ runs:                       # 정책 × 설정. 목록 값은 모든 조합으�
     detector: os
     params: {e_m: 50}
     os_grid_ms: 5000
+  # 개인 보폭 학습(2026-11-21 설계): 보행 예산의 보폭을 세션 안에서 배운다(재생에서만 평가, 폰 D는 고정 보폭)
+  - policy: step_budget
+    detector: os
+    params: {e_m: [25, 50, 100], stride_learn: true}
+  # 분위수 0.9판(stride 블록의 pilot 규칙이 고를 수 있는 판)과 처음 보폭을 틀리게 둔 경우(0.6·0.9)
+  - policy: step_budget
+    detector: os
+    params: {e_m: 50, stride_learn: true, stride_q: 0.9}
+  - policy: step_budget
+    detector: os
+    params: {e_m: 50, stride_learn: true, stride_m: [0.6, 0.9]}
+  # 수면 체제 D와 같은 조건(OS 걸음 5초 격자)
+  - policy: step_budget
+    detector: os
+    params: {e_m: 50, stride_learn: true}
+    os_grid_ms: 5000
   # 측위 지연 민감도(설계 10장 위험 4)
   - policy: step_budget
     detector: adaptive
@@ -103,7 +119,9 @@ battery:
   day: {moving_h: 3, still_h: 9}   # 하루 예상 소모(day_mah) 가정: 여행 하루 12시간 중 이동 3시간 + 머묾 9시간
 
 stats:                      # 세션 단위 짝 비교(analysis/stats.py) → results/paired_stats.csv
-  target: step_budget[os] e_m=50
+  target:                   # 제안 방식(여럿이면 방식마다 짝 비교를 낸다). 보폭 학습판은 pilot 규칙(stride 블록)으로 고른 판
+    - step_budget[os] e_m=50
+    - step_budget[os] e_m=50 stride_learn=true
   use: [eval]
   metrics: [p95_m, mean_m, gps_on_s, fixes, vehicle_p95_m, walk_p95_m, abs_dist_err_pct]
   bootstrap: 2000
@@ -125,4 +143,13 @@ energy:                     # 배터리 추정 모델(2026-11-21 설계). 이 �
   min_support: 2            # 항마다 그 항이 꼭 필요한 회차가 이만큼 있어야 맞춘다
   bootstrap: 2000           # 방식별 95% 구간(회차·세션 부트스트랩)
   seed: 0
-  plot_extra_runs: []       # 본 실험이 아니어도 그림 6에 넣을 재생 이름
+  plot_extra_runs:          # 본 실험이 아니어도 그림 6에 넣을 재생 이름(보폭 학습판)
+    - step_budget[os] e_m=25 stride_learn=true
+    - step_budget[os] e_m=50 stride_learn=true
+    - step_budget[os] e_m=100 stride_learn=true
+
+stride:                     # 개인 보폭 학습 평가(2026-11-21 설계 5장). 없으면 stride_runs·stride_choice를 내지 않는다
+  fixed_run: step_budget[os] e_m=50                                 # 고정 보폭판
+  learn_run: step_budget[os] e_m=50 stride_learn=true               # 학습판(분위수 0.75)
+  fallback_run: step_budget[os] e_m=50 stride_learn=true stride_q=0.9
+  max_extra_exceed: 0.05    # pilot 보행 예산 초과율이 고정판보다 이만큼 넘게 높으면 fallback_run을 고른다

@@ -115,6 +115,7 @@ class Experiment:
     stats: dict = field(default_factory=dict)
     plots: bool = True
     energy: dict | None = None      # 배터리 추정 모델 설정. None이면 모델을 돌리지 않는다(2026-11-21 설계 6장)
+    stride: dict | None = None      # 개인 보폭 학습 평가 설정. None이면 stride 표를 내지 않는다(2026-11-21 설계 5장)
 
 
 def load_experiment(path: Path, data_dir: Path | None = None, results_dir: Path | None = None) -> Experiment:
@@ -167,7 +168,20 @@ def load_experiment(path: Path, data_dir: Path | None = None, results_dir: Path 
                "seed": int(st.get("seed", 0))},
         plots=bool(c.get("plots", True)),
         energy=_energy(c.get("energy")),
+        stride=_stride(c.get("stride")),
     )
+
+
+def _stride(s: dict | None) -> dict | None:
+    """개인 보폭 학습 평가 설정(2026-11-21 설계 5장). 블록이 없으면 None이라 stride_runs·stride_choice를 내지 않는다.
+    세 재생 이름(고정판·학습판·큰 분위수판)은 꼭 적는다 — 빠지면 무엇을 견줄지 몰라 멈춘다."""
+    if s is None:
+        return None
+    missing = [k for k in ("fixed_run", "learn_run", "fallback_run") if not s.get(k)]
+    if missing:
+        raise ValueError(f"stride 블록에 {', '.join(missing)}가 없습니다")
+    return {"fixed_run": str(s["fixed_run"]), "learn_run": str(s["learn_run"]),
+            "fallback_run": str(s["fallback_run"]), "max_extra_exceed": float(s.get("max_extra_exceed", 0.05))}
 
 
 def _targets(value) -> list[str]:

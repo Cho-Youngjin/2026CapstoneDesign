@@ -22,6 +22,7 @@ from .config import Experiment, load_experiment, load_sessions
 from . import energy_model
 from .energy import phone_features, replay_features
 from .energy_report import energy_tables
+from .stride import STRIDE_COLS, choose_quantile, stride_row
 from .path_metrics import local_straight, path_metrics
 from .reconstruct import ReconstructClient, ReconstructError, ServerUnavailable, read_fixes
 from .replay import CliError, DartCli
@@ -117,6 +118,7 @@ def run_experiment(exp: Experiment, cli: DartCli, client: ReconstructClient | No
     skip_all_fallback = exp.reconstruct["skip_all_fallback"]
     path_rows, stay_rows, step_rows, carry_rows, skipped, battery_rows = [], [], [], [], [], []
     energy_battery, energy_replay = [], []     # 배터리 추정 모델 입력(exp.energy가 있을 때만 모은다)
+    stride_rows = []                           # 보폭 학습 평가(exp.stride가 있을 때만 모은다)
 
     for s in sessions:
         if only and s["id"] not in only:
@@ -197,6 +199,14 @@ def run_experiment(exp: Experiment, cli: DartCli, client: ReconstructClient | No
                     feats = {}
                 energy_replay.append({**{k: run_info[k] for k in ("session", "use", "run", "policy", "detector",
                                                                   "params", "ttff")}, **feats})
+            if exp.stride is not None and spec.policy == "step_budget":
+                # 경로 지표와 따로 잡는다(이 행 하나가 실패해도 경로 지표는 낸다).
+                try:
+                    stride_rows.append({**{k: run_info[k] for k in ("session", "use", "run", "detector", "ttff")},
+                                        **stride_row(fixes, summary, dict(spec.params))})
+                except SESSION_ERRORS as e:
+                    skipped.append({"session": s["id"], "what": f"{spec.label} / stride",
+                                    "reason": f"{type(e).__name__}: {e}"})
             for m in methods:
                 cache = exp.results_dir / "recon" / s["id"] / spec.key / _cache_name(m)
                 what = f"{spec.label} / {m['name']}"
@@ -245,6 +255,10 @@ def run_experiment(exp: Experiment, cli: DartCli, client: ReconstructClient | No
         energy, energy_summary = energy_tables(energy_battery, energy_replay, summary, exp.energy, st)
         tables.update(energy)
         tables["energy_summary"] = energy_summary
+    if exp.stride is not None:
+        stride = _frame(stride_rows, STRIDE_COLS)
+        tables["stride_runs"] = stride
+        tables["stride_choice"] = choose_quantile(stride, **exp.stride)
     tables["skipped"] = pd.DataFrame(skipped, columns=SKIPPED_COLS)
     return tables
 
@@ -298,6 +312,9 @@ def _print_summary(tables: dict) -> None:
             print(f"\n[{name}] {len(tables[name])}행")
     if "energy_summary" in tables:
         print("\n" + energy_line(tables["energy_summary"]))
+    if "stride_choice" in tables:
+        choice = tables["stride_choice"]
+        print(f"\n[stride] pilot 규칙으로 고른 학습판: {choice['chosen_run']} — {choice['reason']}")
     if not tables["skipped"].empty:
         print(f"\n건너뜀 {len(tables['skipped'])}건 (skipped.csv)")
 

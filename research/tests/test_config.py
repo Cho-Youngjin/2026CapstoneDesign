@@ -65,7 +65,10 @@ def test_repo_config_files_load():
     assert all(s["use"] in {"pilot", "eval", "battery"} for s in load_sessions(exp.sessions_file))
     assert any(r.policy == "step_budget" and r.detector == "os" and r.os_grid_ms == 5000 for r in exp.runs)
     assert exp.energy["regime"] == "sleep" and exp.energy["min_support"] == 2      # 배터리 추정 모델(2026-11-21)
-    assert exp.stats["targets"] == ["step_budget[os] e_m=50"]
+    assert exp.stats["targets"] == ["step_budget[os] e_m=50", "step_budget[os] e_m=50 stride_learn=true"]
+    labels = {r.label for r in exp.runs}                                            # 보폭 학습(2026-11-21)
+    assert {exp.stride["fixed_run"], exp.stride["learn_run"], exp.stride["fallback_run"]} <= labels
+    assert set(exp.energy["plot_extra_runs"]) <= labels
 
 
 def test_token_env_overrides_yaml(tmp_path, monkeypatch):
@@ -101,6 +104,18 @@ def test_energy_block_is_optional_and_validated(tmp_path):
         load_experiment(cfg)
     cfg.write_text("plots: false\n", encoding="utf-8")
     assert load_experiment(cfg).stats["targets"] == []
+
+
+def test_stride_block_is_optional_and_needs_three_runs(tmp_path):
+    cfg = tmp_path / "e.yaml"
+    cfg.write_text("plots: false\n", encoding="utf-8")
+    assert load_experiment(cfg).stride is None          # 블록이 없으면 보폭 학습 표를 내지 않는다
+    cfg.write_text("stride: {fixed_run: a, learn_run: b, fallback_run: c}\n", encoding="utf-8")
+    assert load_experiment(cfg).stride == {"fixed_run": "a", "learn_run": "b", "fallback_run": "c",
+                                           "max_extra_exceed": 0.05}
+    cfg.write_text("stride: {fixed_run: a, learn_run: b}\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_experiment(cfg)
 
 
 def test_expand_runs_os_grid():
