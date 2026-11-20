@@ -54,7 +54,11 @@ object StepSensors : SensorEventListener2 {
         )
     }
 
-    /** 하나라도 등록했으면 true. 이미 듣고 있었으면 풀고 다시 등록한다(서비스가 다시 뜬 경우). */
+    /**
+     * 요청한 센서를 모두 등록했을 때만 true. 하나라도 없거나 등록하지 못하면 등록한 것까지 풀고 false다 — 누적 걸음만
+     * 빠지면 보행 상태는 나오는데 걸음 수가 없어 step_budget[os]가 예산 측위를 하지 않는다. 이미 듣고 있었으면 풀고 다시
+     * 등록한다(서비스가 다시 뜬 경우).
+     */
     fun start(context: Context, counter: Boolean, detector: Boolean): Boolean {
         stop()
         val sm = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
@@ -63,9 +67,13 @@ object StepSensors : SensorEventListener2 {
         if (counter) types.add(Sensor.TYPE_STEP_COUNTER)
         if (detector) types.add(Sensor.TYPE_STEP_DETECTOR)
         for (type in types) {
-            val sensor = sm.getDefaultSensor(type) ?: continue
+            val sensor = sm.getDefaultSensor(type)
             // 보고 지연 0: 깨어 있을 때는 바로 받고, 자는 동안은 비깨움 센서라 CPU를 깨우지 않고 FIFO에 쌓인다.
-            if (sm.registerListener(this, sensor, SensorManager.SENSOR_DELAY_NORMAL, 0)) sensors.add(sensor)
+            if (sensor == null || !sm.registerListener(this, sensor, SensorManager.SENSOR_DELAY_NORMAL, 0)) {
+                stop()
+                return false
+            }
+            sensors.add(sensor)
         }
         return sensors.isNotEmpty()
     }

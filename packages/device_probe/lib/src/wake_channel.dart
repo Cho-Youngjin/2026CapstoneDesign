@@ -146,7 +146,8 @@ abstract interface class WakeApi {
 
   Future<void> releaseAll();
 
-  /// 기본 걸음 센서를 듣기 시작한다. 하나라도 등록했으면 true다.
+  /// 기본 걸음 센서를 듣기 시작한다. 요청한 센서를 모두 등록했을 때만 true다. 하나라도 없거나 등록하지 못하면 등록한
+  /// 것까지 풀고 false다.
   Future<bool> startSteps({required bool counter, required bool detector});
 
   Future<void> stopSteps();
