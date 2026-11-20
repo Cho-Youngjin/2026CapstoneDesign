@@ -183,6 +183,14 @@ class _Replay {
         _nowMs = external.tMs;
         next++;
         _handleExternal(external);
+        // 격자 옵션: 폰 수면 체제는 한 번 깰 때 그 격자 시각의 걸음과 감지기 시계를 한꺼번에(동기로) 넘긴다. 같은 시각의
+        // 나머지 외부 사건도 이어 넘겨, 묶음 앞쪽 걸음이 낸 측위 요청의 응답(ttff 0이면 같은 시각)이 묶음 사이에 끼어
+        // 감지기 걸음 수를 먼저 0으로 되돌리지 않게 한다.
+        if (_osGridClock && (external is _OsStep || external is _GridTick)) {
+          while (next < timeline.length && timeline[next].tMs == external.tMs) {
+            _handleExternal(timeline[next++]);
+          }
+        }
       }
     }
 
@@ -224,11 +232,14 @@ class _Replay {
 
   PolicyContext _ctx() => PolicyContext(nowMs: _nowMs, lastFix: _lastFix);
 
+  /// 격자 옵션으로 OS 센서판 감지기를 폰 수면 체제처럼 격자 시각에만 넘기는가.
+  bool get _osGridClock => config.osGridMs != null && detector is OsStepDetector;
+
   List<_External> _buildTimeline(int start, int end) {
     final grid = config.osGridMs;
     final ticks = <_External>[];
     var accelAsClock = true;
-    if (grid != null && detector is OsStepDetector) {
+    if (grid != null && _osGridClock) {
       // 격자 옵션에서 OS 센서판 감지기는 폰 수면 체제처럼 깰 때(격자 시각)만 시계가 간다. 1초 가속도 묶음을 시계로 쓰지
       // 않는다 — 폰은 수면 체제에서 가속도를 켜지 않는다.
       accelAsClock = false;
