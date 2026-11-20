@@ -167,6 +167,49 @@ def test_energy_tradeoff_labels_estimates_and_measured(tmp_path, monkeypatch):
     assert seen["measured"] == [52.0]                      # 실측은 실측이 있는 설정만 찬 점으로 찍는다
 
 
+def test_energy_tradeoff_marks_points_without_an_interval_distinctly(tmp_path, monkeypatch):
+    """구간이 없는 추정을 폭 0짜리 막대로 그리면 '아주 좁은 구간'처럼 보인다. 마름모로 따로 그리고 범례에 적는다."""
+    from analysis import plots
+    import matplotlib.axes
+    seen = {"bars": [], "diamonds": [], "labels": []}
+    orig_err, orig_plot, orig_legend = (matplotlib.axes.Axes.errorbar, matplotlib.axes.Axes.plot,
+                                        matplotlib.axes.Axes.legend)
+
+    def errorbar(self, x, y, *a, **k):
+        seen["bars"] += list(x)
+        return orig_err(self, x, y, *a, **k)
+
+    def plot(self, x, y, *a, **k):
+        if k.get("marker") == "D":
+            seen["diamonds"] += list(x)
+        return orig_plot(self, x, y, *a, **k)
+
+    def legend(self, *a, **k):
+        seen["labels"] = [h.get_label() for h in k.get("handles", [])]
+        return orig_legend(self, *a, **k)
+
+    monkeypatch.setattr(matplotlib.axes.Axes, "errorbar", errorbar)
+    monkeypatch.setattr(matplotlib.axes.Axes, "plot", plot)
+    monkeypatch.setattr(matplotlib.axes.Axes, "legend", legend)
+    policy = _energy_policy().assign(interval_reason=["unstable", None])     # fixed_1m은 구간이 없다
+    policy.loc[0, ["est_lo", "est_hi"]] = None
+    assert plots.plot_energy_tradeoff(_path_rows(), policy, tmp_path / "a.png") is not None
+    assert seen["bars"] == [50.0] and seen["diamonds"] == [60.0]            # 구간이 있는 점만 가로 막대를 건다
+    assert any("구간 없음" in label for label in seen["labels"])
+    # 구간이 다 있으면 마름모도 범례 항목도 없다
+    seen.update(bars=[], diamonds=[], labels=[])
+    full = _energy_policy().assign(interval_reason=[None, None])
+    assert plots.plot_energy_tradeoff(_path_rows(), full, tmp_path / "b.png") is not None
+    assert sorted(seen["bars"]) == [50.0, 60.0] and seen["diamonds"] == []
+    assert not any("구간 없음" in label for label in seen["labels"])
+    # interval_reason 열이 없는 표(예전 결과)도 est_lo·est_hi가 비었으면 구간 없음으로 본다
+    seen.update(bars=[], diamonds=[], labels=[])
+    legacy = _energy_policy()
+    legacy.loc[1, ["est_lo", "est_hi"]] = None
+    assert plots.plot_energy_tradeoff(_path_rows(), legacy, tmp_path / "c.png") is not None
+    assert seen["bars"] == [60.0] and seen["diamonds"] == [50.0]
+
+
 def test_energy_tradeoff_skips_without_estimates_and_make_all_adds_figure_6(tmp_path):
     from analysis import plots
     none = _energy_policy().assign(est_mah_per_h=None)

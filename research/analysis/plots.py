@@ -1,4 +1,4 @@
-"""그래프 5종(설계 7-3). 값이 없는 그래프는 만들지 않는다. 평가용(eval) 행이 있으면 그것만, 없으면 예비용으로 그리고 제목에 적는다."""
+"""그래프 6종(설계 7-3, 6번은 2026-11-21 배터리 추정 모델 설계). 값이 없는 그래프는 만들지 않는다. 평가용(eval) 행이 있으면 그것만, 없으면 예비용으로 그리고 제목에 적는다."""
 from __future__ import annotations
 
 import re
@@ -245,7 +245,9 @@ def plot_energy_tradeoff(path: pd.DataFrame, energy_policy: pd.DataFrame | None,
                          extra_runs=(), n_runs: int | None = None, regime: str = "sleep", weak: bool = False):
     """6. 배터리(추정)–오차: 재생 설정을 추정 시간당 mAh(빈 점·점선, 가로 막대 = 95% 구간)에 놓는다. 같은 이름의
     실측이 있는 설정은 실측 시간당 mAh(찬 점)를 같은 높이에 찍고 추정과 회색 선으로 이어, 모델이 얼마나 어긋나는지
-    보이게 한다. 세로는 그림 1과 같은 경로 오차 P95(로그)다. 본 실험(main_runs)과 extra_runs(예: 보폭 학습판)만 그린다.
+    보이게 한다. 95% 구간을 못 낸 추정(energy_policy의 interval_reason이 있음)은 폭 0짜리 막대로 그리면 아주 좁은 구간처럼
+    보이므로 빈 마름모로 따로 그리고 범례에 '구간 없음'을 적는다. 세로는 그림 1과 같은 경로 오차 P95(로그)다. 본 실험
+    (main_runs)과 extra_runs(예: 보폭 학습판)만 그린다.
     추정이 하나도 없으면(배터리 회차가 아직 없음) 그리지 않는다. weak(모델 설계가 거의 일차종속)이면 제목에 경고를 붙인다 —
     계수 분할을 믿기 어려운 추정이 믿을 만한 것처럼 보이지 않게 한다."""
     if energy_policy is None or energy_policy.empty or energy_policy["est_mah_per_h"].isna().all():
@@ -257,31 +259,48 @@ def plot_energy_tradeoff(path: pd.DataFrame, energy_policy: pd.DataFrame | None,
     df = df[df["method"] == method]
     shown = pd.concat([main_runs(df), df[df["run"].isin(list(extra_runs))]]).drop_duplicates()
     g = shown.groupby(["run", "policy", "detector"], sort=True).agg(y=("p95_m", "mean")).reset_index()
-    g = g.merge(energy_policy[["run", "est_mah_per_h", "est_lo", "est_hi", "measured_mah_per_h"]], on="run")
+    cols = ["run", "est_mah_per_h", "est_lo", "est_hi", "measured_mah_per_h"]
+    g = g.merge(energy_policy[cols + (["interval_reason"] if "interval_reason" in energy_policy else [])], on="run")
     g = g.dropna(subset=["est_mah_per_h", "y"])
     if g.empty:
         return None
+    # 구간이 없는 추정(interval_reason이 있음, 예전 표는 est_lo·est_hi가 빔)을 폭 0짜리 막대로 그리면 아주 좁은 구간처럼
+    # 보인다 — 아래에서 마름모로 따로 그린다.
+    g["no_interval"] = g["est_lo"].isna() | g["est_hi"].isna()
+    if "interval_reason" in g:
+        g["no_interval"] |= g["interval_reason"].notna()
     g["family"] = [energy_family(r, p, d) for r, p, d in zip(g["run"], g["policy"], g["detector"])]
     names = [f for f in FAMILY_ORDER if f in set(g["family"])] + sorted(set(g["family"]) - set(FAMILY_ORDER))
     fig, ax = plt.subplots(figsize=(8, 5))
+    handles = []
     for i, name in enumerate(names):
         f = g[g["family"] == name].sort_values("est_mah_per_h")
         color = _color(i)
-        x = f["est_mah_per_h"].astype(float)
-        lo = (x - f["est_lo"].astype(float)).clip(lower=0).fillna(0).to_numpy()
-        hi = (f["est_hi"].astype(float) - x).clip(lower=0).fillna(0).to_numpy()
-        ax.errorbar(x.to_numpy(), f["y"].to_numpy(dtype=float), xerr=np.vstack([lo, hi]), color=color, linewidth=1.5,
-                    linestyle="none" if name == "현재 앱" else "--", marker="o", markersize=7,
-                    markerfacecolor="white", markeredgecolor=color, markeredgewidth=1.5, elinewidth=0.8,
-                    capsize=2, label=name if i < len(SERIES) else f"기타: {name}", zorder=3)
+        linestyle = "none" if name == "현재 앱" else "--"
+        face = dict(markerfacecolor="white", markeredgecolor=color, markeredgewidth=1.5, markersize=7)
+        ax.plot(f["est_mah_per_h"].to_numpy(dtype=float), f["y"].to_numpy(dtype=float), color=color, linewidth=1.5,
+                linestyle=linestyle, zorder=2)                                          # 계열을 잇는 선만
+        has = f[~f["no_interval"]]
+        x = has["est_mah_per_h"].astype(float)
+        lo = (x - has["est_lo"].astype(float)).clip(lower=0).to_numpy()
+        hi = (has["est_hi"].astype(float) - x).clip(lower=0).to_numpy()
+        ax.errorbar(x.to_numpy(), has["y"].to_numpy(dtype=float), xerr=np.vstack([lo, hi]), color=color,
+                    linestyle="none", marker="o", elinewidth=0.8, capsize=2, zorder=3, **face)
+        lack = f[f["no_interval"]]
+        ax.plot(lack["est_mah_per_h"].to_numpy(dtype=float), lack["y"].to_numpy(dtype=float), color=color,
+                linestyle="none", marker="D", zorder=3, **{**face, "markersize": 6})
+        handles.append(Line2D([], [], color=color, linewidth=1.5, linestyle=linestyle, marker="o",
+                              label=name if i < len(SERIES) else f"기타: {name}", **face))
         m = f.dropna(subset=["measured_mah_per_h"])
         for x0, x1, y in zip(m["est_mah_per_h"], m["measured_mah_per_h"], m["y"]):
             ax.plot([x0, x1], [y, y], color=MUTED, linewidth=1, zorder=2)
         ax.scatter(m["measured_mah_per_h"], m["y"], color=color, s=49, edgecolors="white", linewidths=1.5, zorder=4)
-    handles, _ = ax.get_legend_handles_labels()
     handles += [Line2D([], [], marker="o", linestyle="--", color=INK, markerfacecolor="white",
                        label="빈 점·점선 = 추정(모델)"),
                 Line2D([], [], marker="o", linestyle="none", color=INK, label="찬 점 = 실측")]
+    if g["no_interval"].any():
+        handles.append(Line2D([], [], marker="D", linestyle="none", color=INK, markerfacecolor="white", markersize=6,
+                              label="빈 마름모 = 추정만(구간 없음)"))
     ax.legend(handles=handles, frameon=False, fontsize=8, loc="upper right")
     ax.set_yscale("log")
     runs_note = f", 회차 {n_runs}개" if n_runs else ""
