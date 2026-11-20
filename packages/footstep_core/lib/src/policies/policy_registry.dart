@@ -58,7 +58,16 @@ CollectionPolicy createPolicy(String id, [Map<String, String> params = const {}]
       reader.allowOnly(const {'e_m', 'stride_m'});
       return StepTriggerPolicy(errorBudgetM: reader.positive('e_m', 50), strideM: reader.positive('stride_m', 0.75));
     case 'step_budget':
-      reader.allowOnly(const {'e_m', 'stride_m', 'use_steps', 'suppress_still', 'vehicle_probe', 'first_check_s'});
+      reader.allowOnly(const {
+        'e_m', 'stride_m', 'use_steps', 'suppress_still', 'vehicle_probe', 'first_check_s', 'stride_learn', 'stride_q',
+      });
+      final strideLearn = reader.flag('stride_learn', false);
+      // 학습을 끈 채 분위수만 주면 아무 효과가 없다 — 실험 설정 오타로 보고 멈춘다.
+      if (!strideLearn && params.containsKey('stride_q')) {
+        throw ArgumentError('stride_q는 stride_learn=true와 함께만 줄 수 있습니다');
+      }
+      final strideQ = reader.positive('stride_q', 0.75);
+      if (strideQ > 1) throw ArgumentError('stride_q는 0보다 크고 1 이하여야 합니다: $strideQ');
       return StepBudgetPolicy(
         errorBudgetM: reader.positive('e_m', 50),
         strideM: reader.positive('stride_m', 0.75),
@@ -66,6 +75,8 @@ CollectionPolicy createPolicy(String id, [Map<String, String> params = const {}]
         suppressStill: reader.flag('suppress_still', true),
         vehicleProbe: reader.flag('vehicle_probe', true),
         firstCheckMs: (reader.positive('first_check_s', 60) * 1000).round(),
+        strideLearn: strideLearn,
+        strideQuantile: strideQ,
       );
     default:
       throw ArgumentError('알 수 없는 정책: $id (가능: ${policyIds.join(', ')})');

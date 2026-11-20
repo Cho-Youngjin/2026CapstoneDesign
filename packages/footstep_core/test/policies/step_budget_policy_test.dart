@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:footstep_core/footstep_core.dart';
 import 'package:test/test.dart';
 
@@ -791,6 +793,67 @@ void main() {
       p.onEvent(const Wakeup(tMs: 110000, tag: 'stay#4'), at(110000, c1));
       final s1 = fixAt(111000);
       expect(p.onEvent(ok(s1), at(111000, s1)), [const WakeAt(tMs: 141000, tag: 'check#5')]);
+    });
+  });
+
+  group('보폭 학습(stride_learn)', () {
+    /// 위도 1°의 길이(m). 같은 경도에서 haversine 거리는 이 값 × 위도 차다.
+    const mPerDeg = 6371008.8 * math.pi / 180;
+
+    /// 북쪽으로 [legM]m씩 [steps]걸음마다 예산 측위를 받는 보행 구간 [legs]개(구간마다 61초). [stillInside]면 구간
+    /// 중간에 감지기 정지가 한 번 끼어 그 구간은 '줄곧 보행'이 아니다. 마지막 측위를 돌려준다.
+    Fix walkLegs(StepBudgetPolicy p, Fix from, int legs, {double legM = 48, int steps = 80, bool stillInside = false}) {
+      var last = from;
+      for (var k = 0; k < legs; k++) {
+        final t = last.tMs + 60000;
+        if (stillInside) {
+          p.onEvent(step(t - 30000, StepState.still), at(t - 30000, last));
+          p.onEvent(step(t - 20000, StepState.walking), at(t - 20000, last));
+        }
+        expect(p.onEvent(step(t, StepState.walking, steps), at(t, last)), [const RequestFix()]);
+        final f = fixAt(t + 1000, dLat: (last.lat - 37.5) + legM / mPerDeg);
+        p.onEvent(ok(f), at(t + 1000, f));
+        last = f;
+      }
+      return last;
+    }
+
+    test('끄면 파라미터·통계가 이전과 같고, 켜면 stride_learn·stride_q를 남긴다', () {
+      expect(StepBudgetPolicy().stats, isEmpty);
+      final p = StepBudgetPolicy(strideLearn: true, strideQuantile: 0.9);
+      expect(p.params['stride_learn'], true);
+      expect(p.params['stride_q'], 0.9);
+      expect(p.stats, {'stride_learned_m': 0.75, 'stride_samples': 0});
+    });
+
+    test('줄곧 걸은 곧은 구간에서 보폭을 배워 보행 예산에 쓴다(0.6m면 76걸음째에 잰다)', () {
+      final (p, f0) = started(StepBudgetPolicy(firstCheckMs: fiveMin, strideLearn: true));
+      p.onEvent(step(2000, StepState.walking), at(2000, f0));
+      // 첫 구간은 시작 측위(상태 모름)부터라 표본이 아니고, 그 뒤 두 구간(96m·160걸음)마다 0.6m 표본 하나
+      final last = walkLegs(p, f0, 7);
+      expect(p.stats['stride_samples'], 3);
+      expect(p.stats['stride_learned_m'] as double, closeTo(0.6, 1e-9));
+      final t = last.tMs + 60000;
+      // 5 + 74 × 0.6 = 49.4 ≤ 50 — 고정 0.75m였다면 61걸음에 쟀다
+      expect(p.onEvent(step(t, StepState.walking, 74), at(t, last)), isEmpty);
+      expect(p.onEvent(step(t + 1000, StepState.walking, 76), at(t + 1000, last)), [const RequestFix()]);
+    });
+
+    test('구간 중간에 멈췄으면 표본으로 쓰지 않아 고정 보폭 그대로다', () {
+      final (p, f0) = started(StepBudgetPolicy(firstCheckMs: fiveMin, strideLearn: true));
+      p.onEvent(step(2000, StepState.walking), at(2000, f0));
+      final last = walkLegs(p, f0, 7, stillInside: true);
+      expect(p.stats['stride_samples'], 0);
+      final t = last.tMs + 60000;
+      expect(p.onEvent(step(t, StepState.walking, 61), at(t, last)), [const RequestFix()]); // 5 + 61 × 0.75 > 50
+    });
+
+    test('다시 시작하면 배운 보폭을 지운다', () {
+      final (p, f0) = started(StepBudgetPolicy(firstCheckMs: fiveMin, strideLearn: true));
+      p.onEvent(step(2000, StepState.walking), at(2000, f0));
+      walkLegs(p, f0, 7);
+      p.onStart(at(900000));
+      expect(p.stats, {'stride_learned_m': 0.75, 'stride_samples': 0});
     });
   });
 }

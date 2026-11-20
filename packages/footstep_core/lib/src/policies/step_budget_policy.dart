@@ -5,6 +5,7 @@ import '../events/policy_event.dart';
 import '../geo.dart';
 import '../model/fix.dart';
 import 'collection_policy.dart';
+import 'stride_learner.dart';
 
 /// 지금 정책이 보는 이동 상태. 이름이 fixes.csv의 state 열이 된다.
 enum _Mode { unknown, walking, still, otherMotion, vehicle }
@@ -31,7 +32,8 @@ enum _Purpose { start, budget, stay, check, probe1, probe2, vehicle }
 ///   GPS가 크게 흔들려 한 자리로 보이지 않아도, E 안에 5분 넘게 머물면 정지로 본다(잘못 본 탈것이 오래 남지 않게).
 /// - 측위가 거듭 실패하면(지하철·실내) 다시 시도하는 간격을 30초 → 1분 → 2분 → 5분으로 늘린다.
 /// - 배터리가 20% 미만이면 E를 2배로 키운다.
-class StepBudgetPolicy implements CollectionPolicy, ReportsState {
+/// - 보폭 학습([strideLearn], 2026-11-21 설계): 켜면 보행 예산의 보폭을 [StrideLearner]가 측위로 배운 값으로 쓴다.
+class StepBudgetPolicy implements CollectionPolicy, ReportsState, ReportsStats {
   StepBudgetPolicy({
     this.errorBudgetM = 50,
     this.strideM = 0.75,
@@ -39,13 +41,25 @@ class StepBudgetPolicy implements CollectionPolicy, ReportsState {
     this.suppressStill = true,
     this.vehicleProbe = true,
     this.firstCheckMs = 60000,
-  });
+    this.strideLearn = false,
+    this.strideQuantile = 0.75,
+  }) : _learner = strideLearn ? StrideLearner(initialM: strideM, quantile: strideQuantile) : null;
 
   /// 오차 예산 E(m).
   final double errorBudgetM;
 
-  /// 보폭(m). 걸음 수를 움직인 거리로 바꾼다.
+  /// 보폭(m). 걸음 수를 움직인 거리로 바꾼다. 보폭 학습을 켜면 학습 전 초기값이고, 걸음으로 설명되지 않는 이동(탈것)
+  /// 판정은 학습과 상관없이 이 값을 쓴다.
   final double strideM;
+
+  /// 보폭 학습 스위치(2026-11-21 설계). 켜면 보행 예산('오차 + 걸음 수 × 보폭 > E')의 보폭만 배운 값으로 바꾼다.
+  /// 탈것 판정은 고정 보폭 그대로다 — 바뀌는 것을 예산 규칙 하나로 묶어 효과를 가려 보려는 것이다.
+  final bool strideLearn;
+
+  /// 보폭 학습이 최근 표본에서 고르는 분위수([StrideLearner.quantile]).
+  final double strideQuantile;
+
+  final StrideLearner? _learner;
 
   /// 절제 실험 스위치. false면 걸음 수 대신 '경과 시간 × 1.4m/s'로 움직인 거리를 짐작한다(보행 측위와 걸음으로
   /// 설명되지 않는 이동 모두).
@@ -132,6 +146,10 @@ class StepBudgetPolicy implements CollectionPolicy, ReportsState {
   /// 걸음 감지기가 마지막으로 알린 '마지막 측위 이후 걸음 수'. 측위마다 [_stepsSinceRef]에 더하고 0으로 되돌린다.
   int _stepsSinceFix = 0;
 
+  /// 마지막 측위 뒤로 줄곧 보행이었는가(보폭 학습 표본의 조건). 측위 때 보행이면 켜고, 보행이 아닌 상태가 한 번이라도
+  /// 오면 끈다.
+  bool _segmentWalking = false;
+
   /// 지금 유효한 깨우기 예약. 상태가 바뀌면 지워서 앞 상태의 예약이 와도 무시한다(WakeAt은 취소할 수 없다).
   String? _armedTag;
   _Purpose _armedPurpose = _Purpose.budget;
@@ -148,12 +166,25 @@ class StepBudgetPolicy implements CollectionPolicy, ReportsState {
     'suppress_still': suppressStill,
     'vehicle_probe': vehicleProbe,
     'first_check_s': firstCheckMs ~/ 1000,
+    // 보폭 학습을 켰을 때만 남긴다 — 끈 결과 파일(summary.json)은 이전과 같다.
+    if (strideLearn) ...{'stride_learn': true, 'stride_q': strideQuantile},
   };
 
   @override
   String get stateLabel => _mode.name;
 
+  /// 보폭 학습을 켰을 때 재생 summary.json의 policy_stats: 끝날 때의 학습 보폭과 받은 표본 수.
+  @override
+  Map<String, Object> get stats {
+    final learner = _learner;
+    if (learner == null) return const {};
+    return {'stride_learned_m': learner.strideM, 'stride_samples': learner.samples};
+  }
+
   double get _budget => errorBudgetM * (_lowBattery ? 2 : 1);
+
+  /// 보행 예산에 쓰는 보폭: 학습을 켜면 배운 값, 아니면 고정 보폭.
+  double get _walkStrideM => _learner?.strideM ?? strideM;
 
   @override
   List<PolicyAction> onStart(PolicyContext ctx) {
@@ -175,6 +206,8 @@ class StepBudgetPolicy implements CollectionPolicy, ReportsState {
     _refFix = null;
     _stepsSinceRef = 0;
     _stepsSinceFix = 0;
+    _segmentWalking = false;
+    _learner?.reset();
     _armedTag = null;
     return _request(_Purpose.start, ctx.nowMs);
   }
@@ -202,6 +235,7 @@ class StepBudgetPolicy implements CollectionPolicy, ReportsState {
       _detectorState = state;
       _stillSinceMs = state == StepState.still ? nowMs : null;
     }
+    if (state != StepState.walking) _segmentWalking = false;
     final next = switch (state) {
       StepState.walking => _Mode.walking,
       // 탈것 안의 정지(신호 대기)와 흔들림(진동)은 탈것 그대로다. 탈것에서 벗어나는 것은 걸음이 나오거나, 감지기
@@ -217,7 +251,7 @@ class StepBudgetPolicy implements CollectionPolicy, ReportsState {
       // 마지막 측위 뒤 최소 간격(5초)은 지킨다. 측위 오차만으로 예산을 넘는 곳(빌딩 숲·실내)에서 걸음 사건마다
       // 다시 재면 연속 측위와 다르지 않다(time_speed도 같은 최소 간격을 둔다).
       final tooSoon = last != null && nowMs - last.tMs < minWaitMs;
-      if (!tooSoon && accuracy + stepsSinceLastFix * strideM > _budget) {
+      if (!tooSoon && accuracy + stepsSinceLastFix * _walkStrideM > _budget) {
         actions.addAll(_request(_Purpose.budget, nowMs));
       }
     }
@@ -244,6 +278,7 @@ class StepBudgetPolicy implements CollectionPolicy, ReportsState {
     _mode = mode;
     _armedTag = null;
     _purpose = _Purpose.budget;
+    if (mode != _Mode.walking) _segmentWalking = false;
   }
 
   /// 정지(또는 정지처럼 다루는 기타 움직임)로 들어간다: 30초 이어지면 머문 곳을 잰다. 정지 억제를 끈 절제
@@ -274,6 +309,9 @@ class StepBudgetPolicy implements CollectionPolicy, ReportsState {
     _failures = 0;
     _retryUntilMs = null;
     _retryTag = null;
+    // 보폭 학습: 앞 측위부터 이 측위까지 줄곧 보행이었는지와 그사이 걸음 수를, 아래에서 상태가 바뀌기 전에 알린다.
+    _learner?.onFix(fix, steps: _stepsSinceFix, walkingOnly: _segmentWalking && _mode == _Mode.walking);
+    _segmentWalking = _mode == _Mode.walking;
     // 걸음 감지기는 위치를 알릴 때마다(실패는 빼고) 걸음 수를 0부터 다시 센다 — 실행기와 재생기 모두 FixResult를
     // 넘기기 직전에 onFix를 부른다. 그래서 기준 측위 뒤 걸음 수는 측위마다 여기서 이어 모은다.
     _stepsSinceRef += _stepsSinceFix;

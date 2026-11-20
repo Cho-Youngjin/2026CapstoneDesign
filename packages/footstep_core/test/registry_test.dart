@@ -88,4 +88,16 @@ void main() {
     expect(() => createDetector('adaptive', {'n_confirm': '0'}), throwsArgumentError);
     expect(() => createDetector('brajdic', {'std_th': 'NaN'}), throwsArgumentError);
   });
+
+  test('step_budget 보폭 학습: stride_learn과 함께만 stride_q(0 초과 1 이하)를 받는다(2026-11-21)', () {
+    final learn = createPolicy('step_budget', {'stride_learn': 'true'}) as StepBudgetPolicy;
+    expect((learn.strideLearn, learn.strideQuantile), (true, 0.75));
+    expect(learn.params['stride_q'], 0.75);
+    final q9 = createPolicy('step_budget', {'stride_learn': 'true', 'stride_q': '0.9'}) as StepBudgetPolicy;
+    expect(q9.strideQuantile, 0.9);
+    expect(createPolicy('step_budget').params.containsKey('stride_learn'), isFalse);
+    expect(() => createPolicy('step_budget', {'stride_q': '0.9'}), throwsArgumentError);
+    expect(() => createPolicy('step_budget', {'stride_learn': 'true', 'stride_q': '1.5'}), throwsArgumentError);
+    expect(() => createPolicy('step_budget', {'stride_learn': 'true', 'stride_q': '0'}), throwsArgumentError);
+  });
 }

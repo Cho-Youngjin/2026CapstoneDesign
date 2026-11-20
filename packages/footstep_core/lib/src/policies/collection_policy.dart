@@ -30,3 +30,9 @@ abstract interface class CollectionPolicy {
 abstract interface class ReportsState {
   String get stateLabel;
 }
+
+/// 재생이 끝난 뒤 summary.json의 policy_stats로 남길 정책 안의 값(예: 배운 보폭, 2026-11-21 보폭 학습 설계).
+/// 비어 있으면 남기지 않아, 이 값을 내지 않는 설정의 결과 파일은 이전과 같다.
+abstract interface class ReportsStats {
+  Map<String, Object> get stats;
+}
