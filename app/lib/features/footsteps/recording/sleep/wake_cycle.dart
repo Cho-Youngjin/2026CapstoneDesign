@@ -12,7 +12,9 @@ import 'step_status_synth.dart';
 /// - reason: [WakeReason]. 걸음 센서 flush가 300ms 안에 끝나지 않았으면 끝에 '+flush_timeout'이 붙는다
 /// - scheduled_ms·delay_ms: 걸어 둔 시각과 그보다 늦은 만큼
 /// - steps: 이번에 실행기에 넘긴 걸음 센서 이벤트 수(누적값·감지 모두 — 알람이 꺼낸 것과 drainSteps로 꺼낸 것을 모아서),
-///   oldest_step_lag_ms: 그중 가장 오래된 이벤트가 기다린 시간
+///   oldest_step_lag_ms: 그중 가장 오래된 이벤트가 걸은 때부터 이 사이클이 실행기에 넘길 때까지 기다린 시간. 깬 시각(t_ms)이
+///   아니라 넘긴 시각으로 잰다 — drainSteps가 깬 뒤 flush를 기다리는 사이 온 걸음이나, 앞 사이클이 도는 동안 모인 걸음은
+///   깬 시각보다 늦을 수 있어 깬 시각으로 재면 실제보다 작거나 음수가 된다.
 /// - held_ms: 깬 뒤(짧은 깨움은 footstep:short를 잡은 뒤) 이 줄을 쓰기까지 걸린 시간. 다음 알람을 걸고 응답하는 몇 ms는 빠진다
 abstract final class WakeSchema {
   static const wakesFile = 'wakes.csv';
@@ -204,6 +206,10 @@ class WakeCycle {
     _stopped = true;
     _shortTimer?.cancel();
     _fallbackTimer?.cancel();
+    // 도는 중인 사이클(배터리 읽기·디스크 쓰기를 기다리는 중)이 끝나기를 기다린다. 기다리지 않으면 그 사이클이 stop 뒤에
+    // 이어 돌아 wakes.csv·battery.csv 줄을 쓰는데, 그때는 PolicyRecorder가 실행기를 멈추고 파일을 닫은 뒤라 마지막 줄을
+    // 잃는다. 그 뒤에 줄을 선 사이클은 _stopped를 보고 네이티브를 부르지 않고 바로 끝나므로 서로 기다리다 막히지 않는다.
+    await _tail;
     await _guard(wake.disarm);
     if (usesSteps) {
       // 네이티브 stopSteps는 걸음 버퍼를 비운다. 그 전에 꺼내야 세션 마지막 걸음을 잃지 않는다. 앞서 보낸 drainSteps의
@@ -233,6 +239,9 @@ class WakeCycle {
   /// 짧은 깨움·놓친 알람·fallback 사이클. 걸음을 쓰면 FIFO를 직접 비운 뒤 알람 사이클과 같은 순서로 돈다.
   Future<void> _drainedCycle(String reason,
       {required int scheduledAtMs, required int holdStartMs, bool releaseShort = false}) async {
+    // 앞 사이클 뒤에 줄을 섰다가 멈춘 뒤에 차례가 왔다. stop이 이미 걸음 센서를 멈추고(stopSteps) 등록을 풀었을 수 있으니
+    // 네이티브를 부르지 않는다. 잡아 둔 footstep:short는 stop의 releaseAll이 놓는다.
+    if (!_begun || _stopped) return;
     final firedAtMs = clock();
     var timedOut = false;
     if (usesSteps) {
@@ -297,7 +306,8 @@ class WakeCycle {
         scheduledAtMs,
         delayMs,
         steps.length,
-        oldest == null ? null : firedAtMs - oldest,
+        // 걸음을 실행기에 넘긴 시각(1단계의 now) 기준이다. 넘긴 걸음은 모두 그 전에 네이티브에서 꺼낸 것이라 음수가 되지 않는다.
+        oldest == null ? null : now - oldest,
         clock() - holdStartMs,
       ]);
       await flush();
@@ -307,7 +317,8 @@ class WakeCycle {
       _inCycle = false;
       // 7. 다음 알람을 건 뒤에 끝난다(설계 4-3) — 알람 사이클이면 그때 네이티브가 footstep:wake를 놓는다.
       await rearm();
-      if (releaseShort && _shortAtMs == null && _shortHeldSinceMs != null) {
+      // 도는 중에 멈췄으면 stop의 releaseAll이 놓는다 — 여기서 따로 놓지 않는다.
+      if (releaseShort && !_stopped && _shortAtMs == null && _shortHeldSinceMs != null) {
         _shortHeldSinceMs = null;
         await _guard(() => wake.release(WakeHoldTag.short));
       }

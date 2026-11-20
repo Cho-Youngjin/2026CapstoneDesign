@@ -31,6 +31,9 @@ class _FakeSources implements SensorSources {
   int batteryLevel = 87;
   int batteryReads = 0;
 
+  /// 있으면 배터리 읽기가 이 Completer가 끝날 때까지 기다린다(깨움 사이클이 도는 중에 stop이 오는 시험).
+  Completer<void>? batteryGate;
+
   @override
   Stream<GpsSample> gps() => gpsController.stream;
 
@@ -46,6 +49,7 @@ class _FakeSources implements SensorSources {
   @override
   Future<BatterySample> readBattery() async {
     batteryReads++;
+    await batteryGate?.future;
     if (batteryFails) throw StateError('배터리 읽기 실패');
     return BatterySample(
       at: clock(),
@@ -423,21 +427,44 @@ void main() {
       expect(r.status.rowCounts['fixes.csv'], 1);
     });
 
-    test('tick(깨어 있을 때만 오는 repeat)은 배터리를 읽지 않고 쓰기만 하며, 10초 넘게 밀린 알람은 대신 돌린다', () async {
+    test('tick(깨어 있을 때만 오는 repeat)은 배터리를 읽지 않고 감지기 시계도 넘기지 않으며 쓰기만 하고, 10초 넘게 밀린 알람은 대신 돌린다',
+        () async {
       final r = await sleeping(const PolicyChoice(policyId: 'step_budget', detectorId: 'os'));
       await r.start();
-      r.mark(Mark(at: now, kind: MarkKind.board, value: 'bus'));
+      final t0 = now.millisecondsSinceEpoch;
+      DateTime at(int ms) => DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
+      // 시작하자마자 낸 측위를 끝내 둔다 — 위치 요청 감시가 뒤의 사이클에 끼지 않게.
+      now = at(t0 + 3000);
+      location.requests.single
+          .complete(Fix(tMs: now.millisecondsSinceEpoch, lat: 37.5665, lng: 126.978, accuracyM: 6.5));
+      await _settle();
+      await pumpEventQueue();
 
-      now = now.add(const Duration(seconds: 3));
+      // 25초에 깬 알람이 걸음을 넘겨 보행이 된다. 배터리는 아직(30초 전) 읽지 않고, 다음 알람은 30초(걸음 확인·배터리)다.
+      now = at(t0 + 25000);
+      await wake.onWake!(WakeSignal(firedAtMs: t0 + 25000, scheduledAtMs: t0 + 25000, steps: [
+        StepEvent(kind: StepEvent.counter, value: 100, tMs: t0 + 23000),
+        StepEvent(kind: StepEvent.counter, value: 112, tMs: t0 + 24000),
+      ]));
+      expect(r.status.policyState, 'walking');
+      expect(wake.log.last, 'arm:${t0 + 30000}');
+      expect(sources.batteryReads, 1);
+      r.mark(Mark(at: now, kind: MarkKind.board, value: 'bus')); // 사이클이 쓴 뒤의 표시 — tick이 쓴다
+
+      // 31초: 깨움 체제의 tick이면 배터리를 읽고(30초 지남) 감지기 시계를 넘겨 정지로 바꿨을 때다(마지막 걸음 뒤 7초).
+      // 걸어 둔 30초 알람은 1초 늦었을 뿐이라 놓친 것이 아니다.
+      now = at(t0 + 31000);
       await r.tick();
       expect(sources.batteryReads, 1);
+      expect(r.status.policyState, 'walking');
+      expect(errors.map((e) => e.message), isNot(contains(startsWith('missed alarm'))));
       expect(lines('marks.csv'), hasLength(2)); // 쓰기는 한다
-      expect(lines('wakes.csv'), hasLength(1));
+      expect(lines('wakes.csv'), hasLength(2)); // 머리줄 + 25초 알람
 
-      now = now.add(const Duration(seconds: 13)); // 5초 알람이 16초째 오지 않았다
+      now = at(t0 + 40001); // 30초 알람이 10초 넘게 오지 않았다
       await r.tick();
       expect(errors.map((e) => e.message), contains(startsWith('missed alarm')));
-      expect(lines('wakes.csv').skip(1).single.split(',')[1], 'missed');
+      expect(lines('wakes.csv').skip(1).last.split(',')[1], 'missed');
     });
 
     test('stop은 알람·걸음 센서·wakelock을 먼저 거두고(그 뒤 다시 걸지 않는다) summary.json을 쓴다', () async {
@@ -458,6 +485,57 @@ void main() {
       expect(wake.log, ['disarm', 'drainSteps', 'stopSteps', 'releaseAll', 'unregister']);
       // 마지막으로 꺼낸 걸음은 실행기가 멈추기 전에 닿는다(멈춘 실행기는 걸음을 버린다).
       expect(r.status.stepsSinceFix, 12);
+      expect(File(p.join(dir.path, 'summary.json')).existsSync(), isTrue);
+    });
+
+    test('시작할 때 걸음 센서를 켜지 못해(attach 실패) start가 실패해도, stop은 알람·wakelock을 거두고 등록을 풀며 summary.json을 쓴다',
+        () async {
+      wake.startStepsResult = false;
+      final r = await sleeping(const PolicyChoice(policyId: 'step_budget', detectorId: 'os'));
+      await expectLater(r.start(), throwsStateError);
+      expect(wake.log, ['register', 'startSteps:true:true']); // 등록은 했다
+      wake.log.clear();
+
+      await r.stop();
+      expect(wake.log, ['disarm', 'drainSteps', 'stopSteps', 'releaseAll', 'unregister']);
+      expect(File(p.join(dir.path, 'summary.json')).existsSync(), isTrue);
+    });
+
+    test('stop은 도는 중인 깨움(배터리 읽기)이 끝나기를 기다려 그 줄(battery.csv·wakes.csv)을 잃지 않는다', () async {
+      final r = await sleeping(const PolicyChoice(policyId: 'hourly', detectorId: 'os'));
+      await r.start();
+      final t0 = now.millisecondsSinceEpoch;
+      sources.batteryGate = Completer<void>();
+      now = now.add(const Duration(seconds: 30));
+      final woke = wake.onWake!(WakeSignal(firedAtMs: t0 + 30000, scheduledAtMs: t0 + 30000));
+      await pumpEventQueue();
+      expect(sources.batteryReads, 2); // 깨움 사이클이 배터리 읽기에서 멈춰 있다
+
+      var stopDone = false;
+      final stopped = r.stop().then((_) => stopDone = true);
+      // stop이 파일을 닫는 데는 실제 디스크 쓰기가 들어가 마이크로태스크만 돌려서는 끝나지 않는다. 기다리지 않는 stop이라면
+      // 끝났을 만큼 실제 시간을 준다.
+      await Future.any<void>([stopped, Future<void>.delayed(const Duration(milliseconds: 300))]);
+      expect(stopDone, isFalse);
+      sources.batteryGate!.complete();
+      await woke;
+      await stopped;
+
+      expect(lines('battery.csv'), hasLength(3)); // 머리줄 + 시작 + 30초 깨움
+      expect(lines('wakes.csv').skip(1).single.split(',').take(2), ['${t0 + 30000}', 'alarm']);
+      expect(File(p.join(dir.path, 'summary.json')).existsSync(), isTrue);
+    });
+
+    test('stop은 센서 구독(활동 인식)을 먼저 끊고 알람·wakelock을 거둔다 — 그 사이 온 활동이 측위를 시작해 footstep:fix를 다시 잡지 않게',
+        () async {
+      final r = await sleeping(const PolicyChoice(policyId: 'activity_gated', detectorId: 'os'));
+      await r.start();
+      expect(sources.activityController.hasListener, isTrue);
+      sources.activityController.onCancel = () => wake.log.add('cancel:activity');
+      wake.log.clear();
+
+      await r.stop();
+      expect(wake.log, ['cancel:activity', 'disarm', 'releaseAll', 'unregister']);
       expect(File(p.join(dir.path, 'summary.json')).existsSync(), isTrue);
     });
 

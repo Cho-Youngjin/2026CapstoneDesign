@@ -55,7 +55,10 @@ class _Harness {
       clock: () => now,
       addOsStep: (r) => events.add('os:${r.kind}=${r.value}@${r.tMs}'),
       advanceDetectorClock: () => events.add('clock@$now'),
-      readBattery: () async => events.add('battery@$now'),
+      readBattery: () async {
+        events.add('battery@$now');
+        await batteryGate?.future;
+      },
       writeRow: rows.add,
       flush: () async {
         events.add('flush');
@@ -72,6 +75,9 @@ class _Harness {
   }
 
   final bool flushThrows;
+
+  /// 있으면 배터리 읽기가 이 Completer가 끝날 때까지 기다린다(사이클이 도는 중에 stop이 오는 시험).
+  Completer<void>? batteryGate;
   int now = t0;
   final FakeWakeApi wake;
   final scheduler = AlarmWakeScheduler();
@@ -397,5 +403,98 @@ void main() {
     expect(h.wake.log, everyElement(isNot(startsWith('acquire:footstep:fallback'))));
     expect(h.timers, isEmpty);
     expect(h.cycle.isFallback, isFalse);
+  });
+
+  test('stop은 도는 중인 사이클이 wakes.csv 줄을 쓰고 디스크에 쓴 뒤에야 거두기 시작한다 — 마지막 줄을 잃지 않게', () async {
+    final h = _Harness();
+    await h.cycle.begin(batteryReadAtMs: t0);
+    h.batteryGate = Completer<void>();
+    h.now = t0 + 30000;
+    final alarmDone = h.alarm(); // 배터리 읽기에서 멈춰 있다
+    await pumpEventQueue();
+    expect(h.events, contains('battery@${t0 + 30000}'));
+    h.wake.log.clear();
+
+    var stopped = false;
+    final stopDone = h.cycle.stop().then((_) => stopped = true);
+    await pumpEventQueue();
+    expect(stopped, isFalse);
+    expect(h.wake.log, isEmpty); // 사이클이 끝나기 전에는 거두지 않는다
+
+    h.batteryGate!.complete();
+    await alarmDone;
+    await stopDone;
+    expect(h.rows.single[1], 'alarm');
+    expect(h.events.last, 'flush');
+    expect(h.wake.log, ['disarm', 'releaseAll', 'unregister']); // 멈춘 뒤라 다시 걸지 않는다
+  });
+
+  test('멈춘 뒤 차례가 온 짧은 깨움 사이클은 drainSteps를 부르지 않는다(stopSteps·unregister 뒤에 네이티브를 부르지 않게)',
+      () async {
+    final h = _Harness(heartbeatMs: 5000);
+    await h.cycle.begin(batteryReadAtMs: t0);
+    h.scheduler.schedule(t0 + 2000, () {});
+    await pumpEventQueue();
+    final shortTimer = h.timers.single;
+    h.batteryGate = Completer<void>();
+    h.now = t0 + 30000;
+    final alarmDone = h.alarm(); // 알람 사이클이 배터리 읽기에서 멈춰 있다
+    await pumpEventQueue();
+    shortTimer.fire(); // 짧은 깨움 사이클이 그 뒤에 줄을 선다
+    await pumpEventQueue();
+    h.wake.log.clear();
+
+    final stopDone = h.cycle.stop();
+    await pumpEventQueue();
+    h.batteryGate!.complete();
+    await alarmDone;
+    await stopDone;
+    await pumpEventQueue();
+
+    expect(h.wake.log, ['disarm', 'drainSteps', 'stopSteps', 'releaseAll', 'unregister']);
+    expect(h.rows.single[1], 'alarm');
+  });
+
+  test('도는 중에 멈춘 짧은 깨움 사이클은 footstep:short를 따로 놓지 않는다 — stop의 releaseAll이 놓는다', () async {
+    final h = _Harness(heartbeatMs: 5000);
+    await h.cycle.begin(batteryReadAtMs: t0);
+    h.scheduler.schedule(t0 + 2000, () {});
+    await pumpEventQueue();
+    h.batteryGate = Completer<void>();
+    h.now = t0 + 30000;
+    h.timers.single.fire(); // 짧은 깨움 사이클이 배터리 읽기에서 멈춰 있다
+    await pumpEventQueue();
+    expect(h.events, contains('battery@${t0 + 30000}'));
+    h.wake.log.clear();
+
+    final stopDone = h.cycle.stop();
+    await pumpEventQueue();
+    h.batteryGate!.complete();
+    await stopDone;
+    await pumpEventQueue();
+
+    expect(h.rows.single[1], 'short');
+    expect(h.wake.log, ['disarm', 'drainSteps', 'stopSteps', 'releaseAll', 'unregister']);
+  });
+
+  test('oldest_step_lag_ms는 깬 시각이 아니라 이번 사이클이 걸음을 실행기에 넘긴 시각으로 잰다 — 깬 뒤에 꺼낸 걸음도 음수가 되지 않는다',
+      () async {
+    final wake = _GatedDrainWakeApi();
+    final h = _Harness(heartbeatMs: 5000, wake: wake);
+    await h.cycle.begin(batteryReadAtMs: t0);
+    h.scheduler.schedule(t0 + 2000, () {});
+    await pumpEventQueue();
+    wake.drainGate = Completer<void>();
+    // flush를 기다리는 사이 걸음 하나가 더 왔다: 깬 시각(t0 + 2000)보다 늦다.
+    wake.drains.add(const StepDrain(steps: [StepEvent(kind: StepEvent.counter, value: 7, tMs: t0 + 2200)]));
+    h.now = t0 + 2000;
+    h.timers.single.fire();
+    await pumpEventQueue();
+    h.now = t0 + 2300; // drainSteps 응답이 닿아 실행기에 넘기는 시각
+    wake.drainGate!.complete();
+    await pumpEventQueue();
+
+    // t_ms, reason, scheduled_ms, delay_ms, steps, oldest_step_lag_ms, held_ms
+    expect(h.rows.single, [t0 + 2000, 'short', t0 + 2000, 0, 1, 100, 2300]);
   });
 }

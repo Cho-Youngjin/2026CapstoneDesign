@@ -214,8 +214,8 @@ class PolicyRecorder implements SessionRecorder {
   @override
   Future<void> stop() async {
     try {
-      // 수면 체제: 알람·걸음 센서·wakelock을 먼저 거둔다. 실행기가 멈추며 예약을 취소할 때 알람을 다시 걸지 않게 한다.
-      await _cycle?.stop();
+      // 센서 구독을 먼저 끊는다. 수면 체제에서 WakeCycle.stop(releaseAll) 뒤에 활동 인식 이벤트가 오면 activity_gated가
+      // 측위를 시작해 footstep:fix를 다시 잡는다 — 기록을 멈춘 뒤에도 측위가 끝나거나 타임아웃까지 CPU를 붙잡는다.
       for (final subscription in _subscriptions) {
         try {
           await subscription.cancel();
@@ -225,6 +225,9 @@ class PolicyRecorder implements SessionRecorder {
         }
       }
       _subscriptions.clear();
+      // 수면 체제: 실행기를 멈추기 전에 알람·걸음 센서·wakelock을 거둔다. 실행기가 멈추며 예약을 취소할 때 알람을 다시 걸지
+      // 않게 하고, 마지막 걸음을 아직 도는 실행기에 넘긴다.
+      await _cycle?.stop();
       final summary = await _runner.stop();
       try {
         await files.summaryFile.writeAsString(
