@@ -5,8 +5,8 @@ import 'package:footstep_core/footstep_core.dart' show WakeScheduler;
 /// [WakeScheduler]의 수면 체제 구현(2026-11-20 수면 체제 설계 4-2). 정책의 깨우기와 실행기의 위치 요청 감시를 시각순
 /// 큐에 두기만 하고 스스로 깨지 않는다. 다음 정확 알람을 거는 것과 만기된 예약을 부르는 것은 WakeCycle이 한다.
 /// - 같은 시각이면 예약한 순서대로 꺼낸다(재생기와 같은 규칙).
-/// - 가장 이른 시각이 바뀌면(예약·취소) [onEarliestChanged]로 알린다. 꺼내는 것([takeDue])은 알리지 않는다 — 깨어 있는
-///   사이클이 끝에서 다시 건다.
+/// - 가장 이른 시각이 바뀌면(예약·취소) [onEarliestChanged]로 알린다. 꺼내는 것([takeDue]·[takeNextDue])은 알리지
+///   않는다 — 깨어 있는 사이클이 끝에서 다시 건다.
 class AlarmWakeScheduler implements WakeScheduler {
   AlarmWakeScheduler({this.onEarliestChanged});
 
@@ -45,6 +45,14 @@ class AlarmWakeScheduler implements WakeScheduler {
       due.add(_queue.removeAt(0).callback);
     }
     return due;
+  }
+
+  /// [nowMs]까지 만기된 예약 하나(가장 이른 것, 같은 시각이면 먼저 예약한 것)를 꺼낸다. 없으면 null이다. 재생기처럼 하나씩
+  /// 꺼내 부르면 앞 콜백이 취소한 예약은 꺼내지 않고, 앞 콜백이 새로 건 만기 예약도 시각순 자리에서 꺼낸다 — [takeDue]의
+  /// 묶음은 꺼낸 뒤의 취소를 모른다.
+  void Function()? takeNextDue(int nowMs) {
+    if (_queue.isEmpty || _queue.first.atMs > nowMs) return null;
+    return _queue.removeAt(0).callback;
   }
 
   void _notifyIfChanged(int? before) {

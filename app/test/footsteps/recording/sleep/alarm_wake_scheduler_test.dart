@@ -41,6 +41,31 @@ void main() {
       expect(changes, 0);
       expect(s.takeDue(8999), isEmpty);
     });
+
+    test('만기된 예약을 하나씩 꺼낼 수 있다 — 앞 콜백이 취소한 예약은 나오지 않고, 새로 건 만기 예약은 시각순으로 나온다', () {
+      var changes = 0;
+      final s = AlarmWakeScheduler();
+      final calls = <String>[];
+      late final Object b;
+      s.schedule(1000, () {
+        calls.add('a');
+        s.cancel(b);
+        s.schedule(1500, () => calls.add('c'));
+      });
+      b = s.schedule(2000, () => calls.add('b'));
+      s.schedule(2000, () => calls.add('d'));
+      s.schedule(9000, () => calls.add('later'));
+      s.onEarliestChanged = () => changes++;
+
+      expect(s.takeNextDue(999), isNull);
+      for (var callback = s.takeNextDue(2000); callback != null; callback = s.takeNextDue(2000)) {
+        callback();
+      }
+
+      expect(calls, ['a', 'c', 'd']);
+      expect(s.nextAtMs, 9000);
+      expect(changes, 1); // 콜백 안의 새 예약(1500)만 알린다. 꺼내는 것은 알리지 않는다
+    });
   });
 
   group('planWake(다음 알람 계산)', () {
