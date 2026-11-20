@@ -39,6 +39,9 @@ object WakeHub {
 
     fun isTarget(channel: MethodChannel): Boolean = target === channel
 
+    /** 다른 엔진(뒤에 시작한 기록의 서비스 isolate)이 알람을 받도록 등록해 있다 — [channel]의 엔진은 앞 기록이다. */
+    fun isOwnedByOther(channel: MethodChannel): Boolean = target.let { it != null && it !== channel }
+
     /**
      * 엔진이 떨어졌다. Flutter는 사라진 엔진에 보낸 onWake의 응답 콜백을 부르지 않으므로 그 채널로 보낸 알람만 여기서 거둔다.
      * 다른 엔진(새로 등록된 서비스 엔진)이 기다리는 알람은 건드리지 않는다.
