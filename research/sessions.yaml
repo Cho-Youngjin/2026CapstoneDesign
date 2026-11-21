@@ -103,3 +103,8 @@ sessions:
     course: 집, 화면 꺼짐, 1시간 (E hourly — 개선 전 기준, GPS 수정판·깨움 체제)
     carry: hand
     note: 주말 검증 1번. 시스템 GPS 5초(0%), CPU 가동 100%·+running 0(기록 서비스 wakelock) — gps_check --window 15:58~16:56
+  - id: 20261121-201155-policy
+    use: battery
+    course: 집, 화면 꺼짐, 2시간 (E hourly — 개선판 수면 체제 v2)
+    carry: hand
+    note: 주말 검증 6번. CPU 가동 3%·+running 182/h, 기록 서비스 wakelock 없음, 알람 237회(지연 중앙값 약 1초, 최대 2.0초). 같은 날 무기록 48 mAh/h(17·18시), 깨움 체제 E 96.5 mAh/h(16시)
