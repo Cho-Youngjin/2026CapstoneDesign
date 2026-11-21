@@ -98,3 +98,8 @@ sessions:
     carry: bag
     until: '2026-11-20T08:55:00+09:00'
     note: 측위로 08:54 건물 앞, 이후 실내에서 측위 2회 실패·295걸음, 약 10분 뒤 [기록 종료]. 시스템 GPS 26%(gps_check --window 08:17~09:04) — GPS 누수 수정이 통학에서 확인됨. 오는 길(B)은 기록하지 못했다
+  - id: 20261121-155708-policy
+    use: battery
+    course: 집, 화면 꺼짐, 1시간 (E hourly — 개선 전 기준, GPS 수정판·깨움 체제)
+    carry: hand
+    note: 주말 검증 1번. 시스템 GPS 5초(0%), CPU 가동 100%·+running 0(기록 서비스 wakelock) — gps_check --window 15:58~16:56
