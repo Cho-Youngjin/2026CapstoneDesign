@@ -497,4 +497,81 @@ void main() {
     // t_ms, reason, scheduled_ms, delay_ms, steps, oldest_step_lag_ms, held_ms
     expect(h.rows.single, [t0 + 2000, 'short', t0 + 2000, 0, 1, 100, 2300]);
   });
+
+  group('걸음 센서를 켠 시각보다 이른 이벤트', () {
+    // 누적 걸음 센서는 등록하자마자 현재 값을 마지막 걸음을 센 때의 시각(몇 시간 전일 수 있다)으로 한 번 준다.
+    const staleMs = 9001501;
+
+    test('걸음 센서를 켠 시각으로 끌어올려 넘긴다 — 누적·감지 모두, 켠 뒤의 이벤트는 그대로, oldest_step_lag은 시간 단위가 되지 않는다', () async {
+      final h = _Harness(heartbeatMs: 5000);
+      await h.cycle.attach(); // 걸음 센서를 켠 시각 t0
+      h.now = t0 + 500; // 실행기를 시작한 시각은 그 뒤다 — 켠 시각과 시작 사이의 걸음은 끌어올리지 않는다
+      await h.cycle.begin(batteryReadAtMs: t0 + 500);
+      h.now = t0 + 5000;
+
+      await h.alarm(scheduledAtMs: t0 + 5000, steps: const [
+        StepEvent(kind: StepEvent.counter, value: 4000, tMs: t0 - staleMs),
+        StepEvent(kind: StepEvent.detector, value: 1, tMs: t0 - 9000000),
+        StepEvent(kind: StepEvent.detector, value: 1, tMs: t0 + 1000),
+        StepEvent(kind: StepEvent.counter, value: 4003, tMs: t0 + 2500),
+      ]);
+
+      expect([for (final e in h.events) if (e.startsWith('os:')) e], [
+        'os:count=4000@$t0',
+        // 둘째 감지 걸음(t0 + 1000)에서 walking. 첫 감지 걸음이 오래된 시각 그대로였다면 그 앞에 stopped가 끼었다.
+        'os:status=walking@${t0 + 1000}',
+        'os:count=4003@${t0 + 2500}',
+        'os:status=stopped@${t0 + 3000}', // 마지막 감지 걸음(t0 + 1000) + 2초 — 깬 시각(t0 + 5000)이 4초를 지나 확정한다
+      ]);
+      // t_ms, reason, scheduled_ms, delay_ms, steps, oldest_step_lag_ms, held_ms
+      expect(h.rows.single, [t0 + 5000, 'alarm', t0 + 5000, 0, 4, 5000, 0]);
+    });
+
+    test('끌어올린 이벤트끼리는 받은 순서를 지킨다(끌어올리기 전 시각순이 아니라 끌어올린 뒤 시각순, 같은 시각은 받은 순서)', () async {
+      final h = _Harness(heartbeatMs: 5000);
+      await h.cycle.attach();
+      await h.cycle.begin(batteryReadAtMs: t0);
+      h.now = t0 + 5000;
+
+      await h.alarm(scheduledAtMs: t0 + 5000, steps: const [
+        StepEvent(kind: StepEvent.counter, value: 51, tMs: t0 - 100),
+        StepEvent(kind: StepEvent.counter, value: 50, tMs: t0 - staleMs),
+        StepEvent(kind: StepEvent.counter, value: 52, tMs: t0 + 1000),
+      ]);
+
+      expect([for (final e in h.events) if (e.startsWith('os:')) e],
+          ['os:count=51@$t0', 'os:count=50@$t0', 'os:count=52@${t0 + 1000}']);
+    });
+
+    test('drainSteps로 꺼낸 걸음(짧은 깨움)과 stop이 꺼낸 마지막 걸음도 끌어올린다', () async {
+      final h = _Harness(heartbeatMs: 5000);
+      await h.cycle.attach();
+      await h.cycle.begin(batteryReadAtMs: t0);
+      h.scheduler.schedule(t0 + 2000, () {});
+      await pumpEventQueue();
+      h.wake.drains.add(const StepDrain(steps: [StepEvent(kind: StepEvent.counter, value: 7, tMs: t0 - staleMs)]));
+      h.now = t0 + 2000;
+      h.timers.single.fire();
+      await pumpEventQueue();
+
+      // t_ms, reason, scheduled_ms, delay_ms, steps, oldest_step_lag_ms, held_ms
+      expect(h.rows.single, [t0 + 2000, 'short', t0 + 2000, 0, 1, 2000, 2000]);
+
+      h.wake.drains.add(const StepDrain(steps: [StepEvent(kind: StepEvent.counter, value: 8, tMs: t0 - staleMs)]));
+      await h.cycle.stop();
+      expect([for (final e in h.events) if (e.startsWith('os:')) e], ['os:count=7@$t0', 'os:count=8@$t0']);
+    });
+
+    test('걸음 센서를 켜지 않은(attach 전) 사이클은 이벤트 시각을 건드리지 않는다', () async {
+      final h = _Harness(heartbeatMs: 5000);
+      await h.cycle.begin(batteryReadAtMs: t0);
+      h.now = t0 + 5000;
+
+      await h.alarm(scheduledAtMs: t0 + 5000, steps: const [
+        StepEvent(kind: StepEvent.counter, value: 4000, tMs: t0 - staleMs),
+      ]);
+
+      expect([for (final e in h.events) if (e.startsWith('os:')) e], ['os:count=4000@${t0 - staleMs}']);
+    });
+  });
 }

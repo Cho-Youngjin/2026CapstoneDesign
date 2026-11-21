@@ -404,6 +404,36 @@ void main() {
       expect(r.status.rowCounts['wakes.csv'], 1);
     });
 
+    test('걸음 센서를 켠 직후 오는 몇 시간 전 시각의 누적 걸음 값은 정지 확인 측위를 곧바로 내지 않는다 — 정지 타이머는 시작 시각 기준 30초다', () async {
+      final r = await sleeping(const PolicyChoice(policyId: 'step_budget', detectorId: 'os'));
+      await r.start();
+      final t0 = now.millisecondsSinceEpoch;
+      DateTime at(int ms) => DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
+      // 시작하자마자 낸 측위를 끝내 둔다 — 정지 확인 측위만 따로 볼 수 있게.
+      now = at(t0 + 3000);
+      location.requests.single
+          .complete(Fix(tMs: now.millisecondsSinceEpoch, lat: 37.5665, lng: 126.978, accuracyM: 6.5));
+      await _settle();
+      await pumpEventQueue();
+      expect(location.requests, hasLength(1));
+
+      // 누적 걸음 센서를 등록하면 OS가 현재 값을 마지막 걸음을 센 때(여기서는 시작 약 2.5시간 전)의 시각으로 한 번 준다.
+      now = at(t0 + 5000);
+      await wake.onWake!(WakeSignal(firedAtMs: t0 + 5000, scheduledAtMs: t0 + 5000, steps: [
+        StepEvent(kind: StepEvent.counter, value: 4000, tMs: t0 - 9001501),
+      ]));
+
+      expect(location.requests, hasLength(1)); // 이미 지난 정지 타이머가 곧바로 측위를 내지 않는다
+      expect(lines('actions.csv').last, '${t0 + 5000},wake_at,t_ms=${t0 + 30000} tag=stay#1');
+      // t_ms, reason, scheduled_ms, delay_ms, steps, oldest_step_lag_ms, held_ms: 가장 오래된 걸음의 대기가 시간 단위가 아니다.
+      expect(lines('wakes.csv').last, '${t0 + 5000},alarm,${t0 + 5000},0,1,5000,0');
+
+      // 깨움 체제·재생기와 같이 첫 걸음 시각(시작)에서 30초 뒤에 정지 확인 측위를 낸다.
+      now = at(t0 + 30000);
+      await wake.onWake!(WakeSignal(firedAtMs: t0 + 30000, scheduledAtMs: t0 + 30000));
+      expect(location.requests, hasLength(2));
+    });
+
     test('측위 결과를 처리하고 다음 알람을 다시 건 뒤에 footstep:fix를 놓는다', () async {
       final r = await sleeping(const PolicyChoice(policyId: 'fixed_30s', detectorId: 'os'));
       await r.start();

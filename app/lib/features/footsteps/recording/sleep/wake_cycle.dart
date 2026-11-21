@@ -14,7 +14,8 @@ import 'step_status_synth.dart';
 /// - steps: 이번에 실행기에 넘긴 걸음 센서 이벤트 수(누적값·감지 모두 — 알람이 꺼낸 것과 drainSteps로 꺼낸 것을 모아서),
 ///   oldest_step_lag_ms: 그중 가장 오래된 이벤트가 걸은 때부터 이 사이클이 실행기에 넘길 때까지 기다린 시간. 깬 시각(t_ms)이
 ///   아니라 넘긴 시각으로 잰다 — drainSteps가 깬 뒤 flush를 기다리는 사이 온 걸음이나, 앞 사이클이 도는 동안 모인 걸음은
-///   깬 시각보다 늦을 수 있어 깬 시각으로 재면 실제보다 작거나 음수가 된다.
+///   깬 시각보다 늦을 수 있어 깬 시각으로 재면 실제보다 작거나 음수가 된다. 걸음 센서를 켠 시각보다 이른 이벤트(누적 센서가
+///   등록 직후 주는 마지막 걸음의 오래된 시각)는 켠 시각으로 센다.
 /// - held_ms: 깬 뒤(짧은 깨움은 footstep:short를 잡은 뒤) 이 줄을 쓰기까지 걸린 시간. 다음 알람을 걸고 응답하는 몇 ms는 빠진다
 abstract final class WakeSchema {
   static const wakesFile = 'wakes.csv';
@@ -107,6 +108,9 @@ class WakeCycle {
   /// 사이클이 모은 것 전부를 시각순으로 넘긴다 — 그래야 늦게 꺼낸 걸음이 앞서 꺼낸 걸음보다 먼저 넘어가지 않고, 멈추는
   /// 사이 도착한 걸음도 stop이 넘긴다.
   final _pendingSteps = <StepEvent>[];
+
+  /// 걸음 센서를 켠 시각(UTC epoch ms). 켜지 않았으면(걸음을 쓰지 않는 정책) null이다.
+  int? _stepsStartedAtMs;
   Future<void> _tail = Future.value();
   bool _begun = false;
   bool _stopped = false;
@@ -133,8 +137,13 @@ class WakeCycle {
   /// 알람을 받을 곳으로 이 isolate를 등록하고, 걸음을 쓰면 걸음 센서를 켠다. 실행기를 시작하기 전에 부른다.
   Future<void> attach() async {
     await wake.register(onAlarm);
-    if (usesSteps && !await wake.startSteps(counter: true, detector: true)) {
-      throw StateError('걸음 센서를 켜지 못했습니다');
+    if (usesSteps) {
+      // 켜기 전의 시각이다 — 켠 뒤에 센 걸음은 이보다 이를 수 없으므로 [_takePendingSteps]가 이 시각 미만만 끌어올린다.
+      final startedAtMs = clock();
+      if (!await wake.startSteps(counter: true, detector: true)) {
+        throw StateError('걸음 센서를 켜지 못했습니다');
+      }
+      _stepsStartedAtMs = startedAtMs;
     }
   }
 
@@ -325,8 +334,22 @@ class WakeCycle {
     }
   }
 
+  /// 모아 둔 걸음을 비워 돌려준다. 걸음 센서를 켠 시각보다 이른 이벤트는 켠 시각으로 끌어올린다.
+  ///
+  /// 왜: 누적 걸음 센서(TYPE_STEP_COUNTER)는 등록하자마자 현재 값을 한 번 주는데, 그 이벤트의 시각은 폰이 마지막으로 센
+  /// 걸음의 시각이라 기록을 시작하기 몇 시간 전일 수 있다(실기기에서 약 2.5시간 전). 그대로 넘기면 정책이 그 시각을 '지금'으로
+  /// 알고 정지 타이머를 이미 지난 시각에 걸어 첫 깸에서 정지 확인 측위를 곧바로 내고, oldest_step_lag_ms도 시간 단위로
+  /// 나온다. 깨움 체제(pedometer 플러그인, 받은 시각으로 찍는다)와 재생기에서는 첫 걸음 값이 시작 즈음에 오므로 그쪽과 맞추는
+  /// 것이기도 하다. 걸음 수 자체는 그대로 쓰고 시각만 올린다. 끌어올린 뒤의 순서는 [_deliverSteps]가 시각순·받은 순서로 정한다.
   List<StepEvent> _takePendingSteps() {
-    final steps = List<StepEvent>.of(_pendingSteps);
+    final floor = _stepsStartedAtMs;
+    final steps = [
+      for (final event in _pendingSteps)
+        if (floor != null && event.tMs < floor)
+          StepEvent(kind: event.kind, value: event.value, tMs: floor)
+        else
+          event,
+    ];
     _pendingSteps.clear();
     return steps;
   }
