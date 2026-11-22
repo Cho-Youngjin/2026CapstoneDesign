@@ -10,7 +10,7 @@ R1로 기록한 세션 폴더를 PC에서 재생해, 각 수집 방식이 '어�
 ```bash
 dart run footstep_core:replay --session <세션 폴더> --policy <정책 id> --out <결과 폴더> \
   [--param k=v ...] [--detector os|brajdic|adaptive] [--detector-param k=v ...] [--ttff 초] \
-  [--stay-param k=v ...] [--os-grid-ms ms]
+  [--stay-param k=v ...] [--os-grid-ms ms [--os-grid-idle-ms ms --os-grid-idle-after-ms ms]]
 ```
 
 예: `dart run footstep_core:replay --session ../../research/data/sessions/20261109-213324-groundTruth --policy time_speed --param e_m=25 --ttff 5 --out ../../research/results/replay/s1-time_speed-e25-ttff5`
@@ -50,7 +50,7 @@ dart run footstep_core:replay --session <세션 폴더> --policy <정책 id> --o
 
 예: `--stay-param use_still=false --stay-param min_stay_s=300`
 
-## 폰 수면 체제 흉내 (`--os-grid-ms`)
+## 폰 수면 체제 흉내 (`--os-grid-ms`, 적응 격자)
 
 배터리 실험의 수면 체제(설계 `docs/superpowers/specs/2026-11-20-cpu-sleep-recording-design.md`)에서 폰은 5초마다 깨어
 걸음 센서 FIFO를 비운다. 그래서 `step_budget[os]`는 걸음이 5초 격자로 도착하고 예산 측위가 평균 약 2.5초, 최대 5초 늦는다.
@@ -60,6 +60,20 @@ dart run footstep_core:replay --session <세션 폴더> --policy <정책 id> --o
 - 감지기가 `os`면 1초 가속도 묶음 대신 격자 시각에만 감지기 시계를 넘긴다(멈춘 뒤 정지로 바뀌는 때도 폰과 같다).
 - 가속도 감지기(`adaptive`·`brajdic`)는 결과가 바뀌지 않는다.
 - 옵션을 주면 `summary.json`에 `os_grid_ms`가 남는다. 주지 않으면 이전과 같은 결과다.
+
+**적응 격자 (`--os-grid-idle-ms`, `--os-grid-idle-after-ms`).** 11/22부터 폰은 걸음 확인 간격을 바꿔 가며 깬다(걷는 동안
+5초, 새 걸음이 60초 없으면 30초 — 설계 문서 11장). `--os-grid-ms 5000 --os-grid-idle-ms 30000 --os-grid-idle-after-ms 60000`을
+주면 재생 격자도 같은 규칙으로 바뀐다.
+
+- 격자 시각 t에서 다음 격자는, t에 새 걸음을 넘겼거나 마지막 새 걸음의 시각이 t보다 60초 안쪽이면 5초 뒤, 아니면 30초 뒤다.
+  새 걸음 전에는 세션 시작 시각부터 센다(처음 60초는 5초 격자).
+- 새 걸음은 누적값이 앞 누적값보다 는 OS 읽기다. 첫 누적값은 기준일 뿐이고, 상태 읽기(walking·stopped)는 새 걸음으로 보지 않는다.
+- OS 읽기는 위와 같이 읽기 시각 이후 첫 격자 시각에 넘기고, 같은 격자 시각 안의 순서(읽기 → 만기된 깨우기 → 감지기 시계 →
+  측위 응답)도 같다.
+- 두 옵션은 양의 정수로 함께, `--os-grid-ms`와 같이만 준다(아니면 사용법 오류 64). 주면 `summary.json`에 `os_grid_idle_ms`·
+  `os_grid_idle_after_ms`가 남는다.
+- 한계: 격자는 세션 시작부터 센다. 폰은 정책·배터리 알람으로 깨도 그때부터 다음 걸음 확인을 다시 세는데, 이 어긋남은 흉내 내지
+  않는다(고정 격자도 같다).
 
 ## 결과 파일
 
