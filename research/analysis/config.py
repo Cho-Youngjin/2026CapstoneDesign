@@ -68,14 +68,17 @@ def _str(v) -> str:
 
 
 def expand_runs(runs: list[dict], default_ttff) -> list[RunSpec]:
-    """runs 항목마다 detector·params·detector_params·stay_params·ttff·os_grid_ms의 목록을 모두 곱해 재생 설정을 만든다."""
+    """runs 항목마다 detector·params·detector_params·stay_params·ttff·os_grid_ms·os_grid_idle_ms·os_grid_idle_after_ms의
+    목록을 모두 곱해 재생 설정을 만든다."""
     out: list[RunSpec] = []
     for r in runs:
-        for det, p, dp, sp, ttff, grid in itertools.product(
+        for det, p, dp, sp, ttff, grid, idle, idle_after in itertools.product(
                 _as_list(r.get("detector", "os")), _grid(r.get("params")), _grid(r.get("detector_params")),
                 _grid(r.get("stay_params")), _as_list(r.get("ttff", default_ttff)),
-                _as_list(r.get("os_grid_ms", 0))):
-            spec = RunSpec(r["policy"], det or "os", p, dp, float(ttff or 0), sp, int(grid or 0))
+                _as_list(r.get("os_grid_ms", 0)), _as_list(r.get("os_grid_idle_ms", 0)),
+                _as_list(r.get("os_grid_idle_after_ms", 0))):
+            spec = RunSpec(r["policy"], det or "os", p, dp, float(ttff or 0), sp, int(grid or 0),
+                           os_grid_idle_ms=int(idle or 0), os_grid_idle_after_ms=int(idle_after or 0))
             if spec not in out:
                 out.append(spec)
     return out

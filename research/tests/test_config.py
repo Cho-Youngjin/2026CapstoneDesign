@@ -64,6 +64,10 @@ def test_repo_config_files_load():
     assert any(r.policy == "step_budget" and r.detector == "adaptive" for r in exp.runs)
     assert all(s["use"] in {"pilot", "eval", "battery"} for s in load_sessions(exp.sessions_file))
     assert any(r.policy == "step_budget" and r.detector == "os" and r.os_grid_ms == 5000 for r in exp.runs)
+    # 걸음 확인 적응 간격(2026-11-22)과 같은 조건의 재생도 하나 있다
+    adaptive = [r for r in exp.runs if r.os_grid_idle_ms]
+    assert [(r.policy, r.detector, r.params, r.os_grid_ms, r.os_grid_idle_ms, r.os_grid_idle_after_ms)
+            for r in adaptive] == [("step_budget", "os", (("e_m", "50"),), 5000, 30000, 60000)]
 
 
 def test_token_env_overrides_yaml(tmp_path, monkeypatch):
@@ -88,3 +92,13 @@ def test_expand_runs_os_grid():
                          "os_grid_ms": [0, 5000]}], default_ttff=0)
     assert [r.os_grid_ms for r in runs] == [0, 5000]
     assert expand_runs([{"policy": "fixed_1m"}], default_ttff=0)[0].os_grid_ms == 0
+
+
+def test_expand_runs_os_grid_idle():
+    runs = expand_runs([{"policy": "step_budget", "detector": "os", "params": {"e_m": 50}, "os_grid_ms": 5000,
+                         "os_grid_idle_ms": 30000, "os_grid_idle_after_ms": 60000}], default_ttff=0)
+    assert [(r.os_grid_ms, r.os_grid_idle_ms, r.os_grid_idle_after_ms) for r in runs] == [(5000, 30000, 60000)]
+    plain = expand_runs([{"policy": "step_budget", "os_grid_ms": 5000}], default_ttff=0)[0]
+    assert (plain.os_grid_idle_ms, plain.os_grid_idle_after_ms) == (0, 0)
+    with pytest.raises(ValueError, match="os_grid_idle"):
+        expand_runs([{"policy": "step_budget", "os_grid_ms": 5000, "os_grid_idle_ms": 30000}], default_ttff=0)
