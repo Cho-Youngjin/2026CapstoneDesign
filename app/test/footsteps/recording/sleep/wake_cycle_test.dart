@@ -48,7 +48,8 @@ class _GatedDrainWakeApi extends FakeWakeApi {
 
 /// WakeCycle과 그 주변(네이티브·실행기·파일)을 기록하는 대역 묶음.
 class _Harness {
-  _Harness({int? heartbeatMs, this.flushThrows = false, FakeWakeApi? wake}) : wake = wake ?? FakeWakeApi() {
+  _Harness({int? heartbeatMs, int? idleHeartbeatMs, int? idleAfterMs, this.flushThrows = false, FakeWakeApi? wake})
+      : wake = wake ?? FakeWakeApi() {
     cycle = WakeCycle(
       wake: this.wake,
       scheduler: scheduler,
@@ -66,6 +67,8 @@ class _Harness {
       },
       onError: (source, error) => errors.add('$source: $error'),
       heartbeatMs: heartbeatMs,
+      idleHeartbeatMs: idleHeartbeatMs,
+      idleAfterMs: idleAfterMs,
       startTimer: (delay, callback) {
         final timer = _FakeTimer(delay, callback);
         timers.add(timer);
@@ -572,6 +575,94 @@ void main() {
       ]);
 
       expect([for (final e in h.events) if (e.startsWith('os:')) e], ['os:count=4000@${t0 - staleMs}']);
+    });
+  });
+
+  group('걸음 확인 적응 간격(2026-11-22): 걷는 동안 5초, 새 걸음이 60초 없으면 30초', () {
+    _Harness adaptive() => _Harness(heartbeatMs: 5000, idleHeartbeatMs: 30000, idleAfterMs: 60000);
+
+    test('시작부터 5초로 깨다가 새 걸음 없이 걸음 센서를 켠 지 60초가 지나면 30초로 깬다 — 누적 걸음의 첫 값(기준)과 늘지 않은 값은 걸음이 아니다',
+        () async {
+      final h = adaptive();
+      await h.cycle.attach(); // 걸음 센서를 켠 시각 t0
+      await h.cycle.begin(batteryReadAtMs: t0);
+      expect(h.arms.last, 'arm:${t0 + 5000}');
+
+      for (var k = 1; k <= 11; k++) {
+        h.now = t0 + k * 5000;
+        await h.alarm(steps: [
+          // 누적 센서가 등록하자마자 주는 첫 값(몇 시간 전 시각 → 켠 시각으로 끌어올린다)은 기준이다.
+          if (k == 1) const StepEvent(kind: StepEvent.counter, value: 4000, tMs: t0 - 9001501),
+          if (k == 6) StepEvent(kind: StepEvent.counter, value: 4000, tMs: t0 + 29000), // 늘지 않았다
+        ]);
+        expect(h.arms.last, 'arm:${t0 + (k + 1) * 5000}', reason: '${k * 5}초 깸');
+      }
+
+      h.now = t0 + 60000;
+      await h.alarm();
+      expect(h.arms.last, 'arm:${t0 + 90000}'); // 새 걸음 없이 60초 — 30초 뒤(배터리 30초와 같은 때)
+
+      h.now = t0 + 90000;
+      await h.alarm();
+      expect(h.arms.last, 'arm:${t0 + 120000}');
+
+      // 적응 간격을 주지 않으면(걸음을 쓰는 예전 사이클) 60초가 지나도 5초다.
+      final fixed = _Harness(heartbeatMs: 5000);
+      await fixed.cycle.attach();
+      await fixed.cycle.begin(batteryReadAtMs: t0);
+      fixed.now = t0 + 60000;
+      await fixed.alarm();
+      expect(fixed.arms.last, 'arm:${t0 + 65000}');
+    });
+
+    test('쉬는 중에 새 걸음(누적값이 늘었다)이 오면 바로 다음 깸은 5초 뒤이고, 마지막 새 걸음의 이벤트 시각에서 60초가 지나면 다시 30초다',
+        () async {
+      final h = adaptive();
+      await h.cycle.attach();
+      await h.cycle.begin(batteryReadAtMs: t0);
+      h.now = t0 + 5000;
+      await h.alarm(steps: [StepEvent(kind: StepEvent.counter, value: 4000, tMs: t0 + 1000)]);
+      h.now = t0 + 60000;
+      await h.alarm();
+      expect(h.arms.last, 'arm:${t0 + 90000}');
+
+      h.now = t0 + 90000;
+      await h.alarm(steps: [StepEvent(kind: StepEvent.counter, value: 4003, tMs: t0 + 88000)]);
+      expect(h.arms.last, 'arm:${t0 + 95000}');
+
+      for (var t = 95000; t <= 145000; t += 5000) {
+        h.now = t0 + t;
+        await h.alarm();
+      }
+      expect(h.arms.last, 'arm:${t0 + 150000}'); // 145초: 마지막 새 걸음(88초) 뒤 57초라 아직 5초
+
+      h.now = t0 + 150000;
+      await h.alarm();
+      expect(h.arms.last, 'arm:${t0 + 180000}'); // 150초: 62초 — 다시 30초
+    });
+
+    test('감지 걸음도 새 걸음이고, 알람이 늦어 60초보다 오래된 새 걸음을 받아도 바로 다음 깸은 5초 뒤다(사이클 밖에서 다시 걸어도 같다)',
+        () async {
+      final h = adaptive();
+      await h.cycle.attach();
+      await h.cycle.begin(batteryReadAtMs: t0);
+      h.now = t0 + 60000;
+      await h.alarm();
+      expect(h.arms.last, 'arm:${t0 + 90000}');
+
+      h.now = t0 + 200000; // 90초 알람이 110초 늦게 왔다
+      await h.alarm(
+          scheduledAtMs: t0 + 90000, steps: [StepEvent(kind: StepEvent.detector, value: 1, tMs: t0 + 120000)]);
+      expect(h.arms.last, 'arm:${t0 + 205000}');
+
+      h.scheduler.schedule(t0 + 3600000, () {}); // 사이클 밖에서 예약이 바뀌어 다시 건다
+      await pumpEventQueue();
+      expect(h.arms.last, 'arm:${t0 + 205000}');
+
+      // 새 걸음 없는 다음 깸은 마지막 새 걸음(120초) 뒤 85초라 쉰다: 30초 걸음 확인(235초)보다 배터리 기한(230초)이 이르다.
+      h.now = t0 + 205000;
+      await h.alarm();
+      expect(h.arms.last, 'arm:${t0 + 230000}');
     });
   });
 }

@@ -497,6 +497,32 @@ void main() {
       expect(lines('wakes.csv').skip(1).last.split(',')[1], 'missed');
     });
 
+    test('걸음을 쓰는 정책은 새 걸음 없이 걸음 센서를 켠 지 60초가 지나면 걸음 확인을 30초로 늦추고, 새 걸음이 오면 다시 5초다',
+        () async {
+      final r = await sleeping(const PolicyChoice(policyId: 'step_trigger', detectorId: 'os'));
+      await r.start();
+      final t0 = now.millisecondsSinceEpoch;
+      DateTime at(int ms) => DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
+      // 시작하자마자 낸 측위를 끝내 둔다 — 위치 요청 감시가 뒤의 알람에 끼지 않게.
+      now = at(t0 + 3000);
+      for (final request in location.requests) {
+        request.complete(Fix(tMs: now.millisecondsSinceEpoch, lat: 37.5665, lng: 126.978, accuracyM: 6.5));
+      }
+      await _settle();
+      await pumpEventQueue();
+
+      now = at(t0 + 60000);
+      await wake.onWake!(WakeSignal(firedAtMs: t0 + 60000, scheduledAtMs: t0 + 60000));
+      expect(wake.log.last, 'arm:${t0 + 90000}'); // 걸음 확인 30초(배터리 30초와 같은 때)
+
+      now = at(t0 + 90000);
+      await wake.onWake!(WakeSignal(firedAtMs: t0 + 90000, scheduledAtMs: t0 + 90000, steps: [
+        StepEvent(kind: StepEvent.counter, value: 100, tMs: t0 + 80000), // 첫 누적값은 기준
+        StepEvent(kind: StepEvent.counter, value: 104, tMs: t0 + 88000),
+      ]));
+      expect(wake.log.last, 'arm:${t0 + 95000}');
+    });
+
     test('stop은 알람·걸음 센서·wakelock을 먼저 거두고(그 뒤 다시 걸지 않는다) summary.json을 쓴다', () async {
       final r = await sleeping(const PolicyChoice(policyId: 'step_budget', detectorId: 'os'));
       await r.start();

@@ -59,6 +59,8 @@ class WakeCycle {
     required this.flush,
     required this.onError,
     this.heartbeatMs,
+    this.idleHeartbeatMs,
+    this.idleAfterMs,
     this.batteryIntervalMs = 30000,
     StartTimer? startTimer,
   }) : _startTimer = startTimer ?? Timer.new {
@@ -96,8 +98,13 @@ class WakeCycle {
   final Future<void> Function() flush;
   final void Function(String source, Object error) onError;
 
-  /// 걸음 확인 간격. os 감지기로 걸음을 쓰는 정책만 있다(그때만 걸음 센서를 켜고 깰 때마다 비운다). 없으면 null이다.
+  /// 걸음 확인 간격(걷는 동안). os 감지기로 걸음을 쓰는 정책만 있다(그때만 걸음 센서를 켜고 깰 때마다 비운다). 없으면 null이다.
   final int? heartbeatMs;
+
+  /// 걸음 확인 적응 간격(2026-11-22 수면 체제 설계 11장). 둘 다 있으면 새 걸음 없이 [idleAfterMs]가 지난 뒤에는
+  /// [heartbeatMs] 대신 [idleHeartbeatMs]마다 걸음을 확인한다. 없으면 늘 [heartbeatMs]다.
+  final int? idleHeartbeatMs;
+  final int? idleAfterMs;
   final int batteryIntervalMs;
   final StartTimer _startTimer;
 
@@ -111,6 +118,16 @@ class WakeCycle {
 
   /// 걸음 센서를 켠 시각(UTC epoch ms). 켜지 않았으면(걸음을 쓰지 않는 정책) null이다.
   int? _stepsStartedAtMs;
+
+  /// 걸음 확인 적응 간격이 쓰는 마지막 새 걸음의 시각(끌어올린 이벤트 시각). 새 걸음 전에는 걸음 센서를 켠 시각(켜지
+  /// 않았으면 시작 시각)이다.
+  int? _lastNewStepMs;
+
+  /// 이 세션에서 마지막으로 본 누적 걸음 값. 첫 값은 기준일 뿐 걸음이 아니다.
+  int? _lastCounter;
+
+  /// 마지막 사이클이 새 걸음을 넘겼는가.
+  bool _newStepsAtLastWake = false;
   Future<void> _tail = Future.value();
   bool _begun = false;
   bool _stopped = false;
@@ -151,6 +168,7 @@ class WakeCycle {
   Future<void> begin({required int batteryReadAtMs}) async {
     _lastBatteryMs = batteryReadAtMs;
     _lastWakeMs = clock();
+    _lastNewStepMs ??= _stepsStartedAtMs ?? _lastWakeMs;
     _begun = true;
     await rearm();
   }
@@ -172,11 +190,10 @@ class WakeCycle {
   Future<void> rearm() async {
     if (!_begun || _stopped) return;
     final now = clock();
-    final beat = heartbeatMs;
     final plan = planWake(
       nowMs: now,
       policyAtMs: scheduler.nextAtMs,
-      heartbeatAtMs: beat == null ? null : _lastWakeMs + beat,
+      heartbeatAtMs: _nextHeartbeatMs(),
       batteryAtMs: _lastBatteryMs + batteryIntervalMs,
       minLeadMs: minLeadMs,
     );
@@ -235,6 +252,19 @@ class WakeCycle {
     await _guard(wake.unregister);
   }
 
+  /// 다음 걸음 확인 시각(설계 11장). 걸음을 쓰지 않으면 null이다. 적응 간격이면 마지막 깸에 새 걸음을 넘겼거나 마지막 새
+  /// 걸음이 그 깸보다 [idleAfterMs] 안쪽일 때 [heartbeatMs] 뒤, 아니면 [idleHeartbeatMs] 뒤다. 늦은 알람이 60초보다 오래된
+  /// 걸음을 넘겨도 다음은 [heartbeatMs]다. 마지막 깸 기준이라 사이클 밖에서 다시 걸어도(측위 결과 등) 같은 시각이다.
+  int? _nextHeartbeatMs() {
+    final beat = heartbeatMs;
+    if (beat == null) return null;
+    final idle = idleHeartbeatMs;
+    final after = idleAfterMs;
+    if (idle == null || after == null) return _lastWakeMs + beat;
+    final walking = _newStepsAtLastWake || _lastWakeMs - (_lastNewStepMs ?? _lastWakeMs) < after;
+    return _lastWakeMs + (walking ? beat : idle);
+  }
+
   void _onScheduleChanged() {
     // 사이클 안의 변화는 사이클 끝에 한 번 건다. 사이클 밖의 변화(측위 결과 처리 등)는 한 마이크로태스크로 모아 한 번 건다.
     if (_inCycle || _rearmQueued) return;
@@ -285,7 +315,7 @@ class WakeCycle {
       _lastWakeMs = now;
       // 1. 걸음(이벤트 시각순) → 실행기. 정책은 이벤트 시각으로 판단한다. 모아 둔 것 전부다(알람·drainSteps 모두).
       final steps = _takePendingSteps();
-      _deliverSteps(steps);
+      _newStepsAtLastWake = _deliverSteps(steps);
       // 2. 걸음 상태 합성의 시계
       for (final reading in _synth.advance(now)) {
         addOsStep(reading);
@@ -354,23 +384,37 @@ class WakeCycle {
     return steps;
   }
 
-  void _deliverSteps(List<StepEvent> steps) {
+  /// 걸음을 실행기에 넘기고, 그중 새 걸음이 있었는지 돌려준다(걸음 확인 적응 간격). 새 걸음은 감지 걸음, 또는 이 세션에서
+  /// 앞서 본 누적값보다 큰 누적값이다 — 걸음 센서를 켜자마자 오는 첫 누적값은 기준일 뿐이다. 시각은 끌어올린 이벤트 시각이다.
+  bool _deliverSteps(List<StepEvent> steps) {
     // 이벤트 시각순, 같은 시각은 받은 순서(List.sort는 안정 정렬이 아니라 번호로 정렬한다).
     final order = List<int>.generate(steps.length, (i) => i)
       ..sort((a, b) {
         final byTime = steps[a].tMs.compareTo(steps[b].tMs);
         return byTime != 0 ? byTime : a.compareTo(b);
       });
+    var stepped = false;
+    void newStep(int tMs) {
+      stepped = true;
+      final last = _lastNewStepMs;
+      _lastNewStepMs = last == null ? tMs : math.max(last, tMs);
+    }
+
     for (final i in order) {
       final event = steps[i];
       if (event.kind == StepEvent.counter) {
+        final last = _lastCounter;
+        if (last != null && event.value > last) newStep(event.tMs);
+        _lastCounter = event.value;
         addOsStep(OsStepReading(tMs: event.tMs, kind: OsStepReading.count, value: '${event.value}'));
       } else if (event.kind == StepEvent.detector) {
+        newStep(event.tMs);
         for (final reading in _synth.onStep(event.tMs)) {
           addOsStep(reading);
         }
       }
     }
+    return stepped;
   }
 
   void _runDue() {

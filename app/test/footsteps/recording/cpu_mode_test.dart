@@ -59,6 +59,8 @@ void main() {
       expect(truth.toJson(), {
         'mode': 'awake',
         'heartbeat_ms': 5000,
+        'idle_heartbeat_ms': null,
+        'idle_after_ms': null,
         'battery_interval_ms': 30000,
         'exact_alarm': null,
         'battery_opt_exempt': null,
@@ -68,11 +70,14 @@ void main() {
       expect(wake.log, isEmpty); // 깨움 체제는 네이티브를 묻지 않는다
     });
 
-    test('수면 체제: 시작할 때의 정확 알람·배터리 최적화 상태를 남기고, 걸음을 쓰면 걸음 확인 5초·sensor다', () async {
+    test('수면 체제: 시작할 때의 정확 알람·배터리 최적화 상태를 남기고, 걸음을 쓰면 걸음 확인 5초(새 걸음 없이 60초 뒤 30초)·sensor다',
+        () async {
       final wake = FakeWakeApi();
       expect((await sessionCpuFor(policy('step_budget', 'os'), wake)).toJson(), {
         'mode': 'sleep',
         'heartbeat_ms': 5000,
+        'idle_heartbeat_ms': 30000,
+        'idle_after_ms': 60000,
         'battery_interval_ms': 30000,
         'exact_alarm': true,
         'battery_opt_exempt': true,
@@ -81,6 +86,8 @@ void main() {
       expect((await sessionCpuFor(policy('hourly', 'os'), wake)).toJson(), {
         'mode': 'sleep',
         'heartbeat_ms': null,
+        'idle_heartbeat_ms': null,
+        'idle_after_ms': null,
         'battery_interval_ms': 30000,
         'exact_alarm': true,
         'battery_opt_exempt': true,
