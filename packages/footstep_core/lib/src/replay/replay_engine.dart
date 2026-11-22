@@ -22,6 +22,8 @@ class ReplayConfig {
     this.accelBatchMs = 1000,
     this.stays = const StayParams(),
     this.osGridMs,
+    this.osGridIdleMs,
+    this.osGridIdleAfterMs,
   });
 
   /// GPS를 켠 뒤 첫 위치가 나오기까지 걸린다고 가정하는 시간. 기록은 GPS가 계속 켜져 있던 값이라
@@ -39,6 +41,14 @@ class ReplayConfig {
   /// (읽기의 이벤트 시각은 그대로), OS 센서판 감지기의 시계도 1초 가속도 묶음 대신 격자 시각에만 넘긴다.
   /// null(기본)이면 이전과 같은 결과다.
   final int? osGridMs;
+
+  /// 적응 격자(2026-11-22 수면 체제 설계 11장 — 폰의 걸음 확인 적응 간격). 둘 다 주면 격자 시각 t의 다음 격자는, t까지 넘긴
+  /// 새 걸음(누적값이 앞 값보다 는 OS 읽기)의 마지막 시각이 t보다 [osGridIdleAfterMs] 안쪽이거나(새 걸음 전에는 세션 시작
+  /// 시각으로 센다) t에 새 걸음을 넘겼으면 [osGridMs] 뒤, 아니면 [osGridIdleMs] 뒤다. 첫 누적값은 기준일 뿐 걸음이 아니다.
+  /// OS 읽기는 지금처럼 읽기 시각 이후(같으면 그 시각) 첫 격자 시각에 넘긴다. [osGridMs]와 함께 둘 다 줘야 하고, 없으면(기본)
+  /// 고정 격자다.
+  final int? osGridIdleMs;
+  final int? osGridIdleAfterMs;
 }
 
 /// 세션 기록으로 정책을 재생한다. 정책은 요청한 시각 이후의 정보만 받으므로 미래 정보를 쓸 수 없고,
@@ -57,6 +67,16 @@ ReplayResult replaySession(
   }
   final grid = config.osGridMs;
   if (grid != null && grid <= 0) throw ArgumentError('osGridMs는 양수여야 합니다: $grid');
+  final idle = config.osGridIdleMs;
+  final idleAfter = config.osGridIdleAfterMs;
+  if (idle != null || idleAfter != null) {
+    if (grid == null || idle == null || idleAfter == null) {
+      throw ArgumentError('osGridIdleMs와 osGridIdleAfterMs는 osGridMs와 함께 둘 다 줘야 합니다');
+    }
+    if (idle <= 0 || idleAfter <= 0) {
+      throw ArgumentError('osGridIdleMs·osGridIdleAfterMs는 양수여야 합니다: $idle, $idleAfter');
+    }
+  }
   config.stays.check();
   return _Replay(data, policy, detector, config).run();
 }
@@ -210,6 +230,8 @@ class _Replay {
         detectorParams: detector.params,
         ttffMs: config.ttffMs,
         osGridMs: config.osGridMs,
+        osGridIdleMs: config.osGridIdleMs,
+        osGridIdleAfterMs: config.osGridIdleAfterMs,
         startMs: start,
         endMs: end,
         fixRequests: _fixRequests,
@@ -241,22 +263,36 @@ class _Replay {
 
   List<_External> _buildTimeline(int start, int end) {
     final grid = config.osGridMs;
+    final idle = config.osGridIdleMs;
+    final idleAfter = config.osGridIdleAfterMs;
+    // 적응 격자는 OS 읽기만으로 정해진다(정책과 상관없다) — 격자 시각과 읽기마다 넘길 시각을 미리 셈한다.
+    final adaptive = grid != null && idle != null && idleAfter != null
+        ? _adaptiveGrid(data.osSteps, start, end, activeMs: grid, idleMs: idle, idleAfterMs: idleAfter)
+        : null;
     final ticks = <_External>[];
     var accelAsClock = true;
     if (grid != null && _osGridClock) {
       // 격자 옵션에서 OS 센서판 감지기는 폰 수면 체제처럼 깰 때(격자 시각)만 시계가 간다. 1초 가속도 묶음을 시계로 쓰지
       // 않는다 — 폰은 수면 체제에서 가속도를 켜지 않는다.
       accelAsClock = false;
-      for (var t = start + grid; t <= end; t += grid) {
-        ticks.add(_GridTick(t));
+      if (adaptive != null) {
+        ticks.addAll(adaptive.ticks.map(_GridTick.new));
+      } else {
+        for (var t = start + grid; t <= end; t += grid) {
+          ticks.add(_GridTick(t));
+        }
       }
     }
     final items = <_External>[
       for (final fix in data.fixes) _GpsRow(fix),
       if (accelAsClock)
         for (final batch in accelBatches(data.accel, config.accelBatchMs)) _AccelBatch(batch),
-      for (final reading in data.osSteps)
-        _OsStep(reading, grid == null ? reading.tMs : _nextGridMs(reading.tMs, start, grid)),
+      for (var i = 0; i < data.osSteps.length; i++)
+        _OsStep(
+            data.osSteps[i],
+            grid == null
+                ? data.osSteps[i].tMs
+                : adaptive?.deliverAt[i] ?? _nextGridMs(data.osSteps[i].tMs, start, grid)),
       for (final reading in data.activities) _Activity(reading),
       ..._batteryChanges(),
       ...ticks,
@@ -460,4 +496,47 @@ class _Replay {
 int _nextGridMs(int tMs, int startMs, int gridMs) {
   final k = (tMs - startMs + gridMs - 1) ~/ gridMs;
   return startMs + k * gridMs;
+}
+
+/// 적응 격자([ReplayConfig.osGridIdleMs]). [readings]는 시각순이다. 시작 시각부터 격자 시각을 차례로 정하면서 읽기마다
+/// 그 시각 이후(같으면 그 시각) 첫 격자 시각을 [deliverAt]에 둔다. [ticks]는 감지기 시계를 넘길 격자 시각(시작 뒤 ~ 끝
+/// 시각)이다 — 고정 격자처럼 시작 시각 자체는 읽기만 넘긴다.
+///
+/// 격자 시각 t의 다음 간격은 폰 WakeCycle의 걸음 확인 간격과 같은 규칙이다: t에 새 걸음을 넘겼거나, t까지 넘긴 마지막 새
+/// 걸음의 시각(새 걸음 전에는 시작 시각)이 t보다 [idleAfterMs] 안쪽이면 [activeMs], 아니면 [idleMs]. 새 걸음은 누적값이
+/// 앞 누적값보다 는 읽기다 — 첫 누적값은 기준일 뿐이고, 상태 읽기·값을 못 읽는 행은 보지 않는다.
+({List<int> ticks, List<int> deliverAt}) _adaptiveGrid(
+  List<OsStepReading> readings,
+  int startMs,
+  int endMs, {
+  required int activeMs,
+  required int idleMs,
+  required int idleAfterMs,
+}) {
+  final ticks = <int>[];
+  final deliverAt = List<int>.filled(readings.length, startMs);
+  var lastStepMs = startMs;
+  int? lastCount;
+  var next = 0;
+  var t = startMs;
+  while (true) {
+    var stepped = false;
+    while (next < readings.length && readings[next].tMs <= t) {
+      final reading = readings[next];
+      deliverAt[next++] = t;
+      if (reading.kind != OsStepReading.count) continue;
+      final value = int.tryParse(reading.value);
+      if (value == null) continue;
+      if (lastCount != null && value > lastCount) {
+        stepped = true;
+        lastStepMs = math.max(lastStepMs, reading.tMs);
+      }
+      lastCount = value;
+    }
+    if (t > startMs && t <= endMs) ticks.add(t);
+    // 끝 시각에 이르면 멈춘다. 마지막 격자보다 늦은 읽기는 끝 시각 뒤 격자에 두므로, 고정 격자처럼 재생이 넘기지 않는다.
+    if (t >= endMs && next >= readings.length) break;
+    t += stepped || t - lastStepMs < idleAfterMs ? activeMs : idleMs;
+  }
+  return (ticks: ticks, deliverAt: deliverAt);
 }

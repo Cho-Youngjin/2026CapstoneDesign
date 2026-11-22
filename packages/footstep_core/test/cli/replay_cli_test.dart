@@ -166,4 +166,38 @@ void main() {
     }
     expect(err.toString(), contains('--os-grid-ms'));
   });
+
+  test('--os-grid-idle-ms·--os-grid-idle-after-ms가 재생 설정과 summary.json에 들어간다', () async {
+    final dir = p.join(root.path, 'adaptive');
+    expect(
+        await runReplayCli([
+          '--session', session.path, '--policy', 'fixed_1m', '--os-grid-ms', '5000', '--os-grid-idle-ms', '30000',
+          '--os-grid-idle-after-ms', '60000', '--out', dir,
+        ], out: out, err: err),
+        0,
+        reason: err.toString());
+
+    final summary = jsonDecode(File(p.join(dir, 'summary.json')).readAsStringSync()) as Map<String, Object?>;
+    expect(summary['os_grid_ms'], 5000);
+    expect(summary['os_grid_idle_ms'], 30000);
+    expect(summary['os_grid_idle_after_ms'], 60000);
+  });
+
+  test('--os-grid-idle-ms·--os-grid-idle-after-ms는 양의 정수로, 둘 다 --os-grid-ms와 함께 줘야 하며 아니면 64다', () async {
+    for (final bad in [
+      ['--os-grid-ms', '5000', '--os-grid-idle-ms', '30000'],
+      ['--os-grid-ms', '5000', '--os-grid-idle-after-ms', '60000'],
+      ['--os-grid-idle-ms', '30000', '--os-grid-idle-after-ms', '60000'],
+      ['--os-grid-ms', '5000', '--os-grid-idle-ms', '0', '--os-grid-idle-after-ms', '60000'],
+      ['--os-grid-ms', '5000', '--os-grid-idle-ms', '30000', '--os-grid-idle-after-ms', '1.5'],
+      ['--os-grid-ms', '5000', '--os-grid-idle-ms', 'abc', '--os-grid-idle-after-ms', '60000'],
+    ]) {
+      final errors = StringBuffer();
+      final code = await runReplayCli([
+        '--session', session.path, '--policy', 'fixed_1m', ...bad, '--out', p.join(root.path, 'o'),
+      ], out: StringBuffer(), err: errors);
+      expect(code, 64, reason: bad.join(' '));
+      expect(errors.toString(), contains('--os-grid-idle'), reason: bad.join(' '));
+    }
+  });
 }

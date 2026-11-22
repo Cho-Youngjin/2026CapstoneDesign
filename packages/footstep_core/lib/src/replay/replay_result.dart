@@ -52,6 +52,8 @@ class ReplaySummary {
     this.stayParams = const {},
     this.stayCount = 0,
     this.osGridMs,
+    this.osGridIdleMs,
+    this.osGridIdleAfterMs,
   });
 
   final String sessionId;
@@ -80,6 +82,10 @@ class ReplaySummary {
   /// 이전과 같다.
   final int? osGridMs;
 
+  /// 적응 격자 옵션(ReplayConfig.osGridIdleMs·osGridIdleAfterMs). 줄 때만 `os_grid_idle_ms`·`os_grid_idle_after_ms`로 남긴다.
+  final int? osGridIdleMs;
+  final int? osGridIdleAfterMs;
+
   int get durationMs => endMs - startMs;
 
   int get totalFixes => fixSuccesses + continuousFixes;
@@ -94,6 +100,8 @@ class ReplaySummary {
         'detector_params': detectorParams,
         'ttff_ms': ttffMs,
         'os_grid_ms': ?osGridMs,
+        'os_grid_idle_ms': ?osGridIdleMs,
+        'os_grid_idle_after_ms': ?osGridIdleAfterMs,
         'start_ms': startMs,
         'end_ms': endMs,
         'duration_s': durationMs / 1000,
