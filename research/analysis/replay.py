@@ -14,7 +14,9 @@ from .battery import method_label
 @dataclass(frozen=True)
 class RunSpec:
     """재생 한 번의 설정. params·detector_params·stay_params는 (이름, 값) 튜플을 이름순으로 둔다(해시·비교용).
-    os_grid_ms가 0이 아니면 OS 걸음과 감지기 시계를 그 격자 시각에만 넘긴다(수면 체제 D와 같은 조건, --os-grid-ms)."""
+    os_grid_ms가 0이 아니면 OS 걸음과 감지기 시계를 그 격자 시각에만 넘긴다(수면 체제 D와 같은 조건, --os-grid-ms).
+    os_grid_idle_ms·os_grid_idle_after_ms를 함께 주면 적응 격자다: 새 걸음이 os_grid_idle_after_ms 동안 없으면 격자를
+    os_grid_idle_ms로 넓힌다(2026-11-22 걸음 확인 적응 간격, --os-grid-idle-ms·--os-grid-idle-after-ms)."""
     policy: str
     detector: str = "os"
     params: tuple = ()
@@ -22,6 +24,15 @@ class RunSpec:
     ttff: float = 0
     stay_params: tuple = ()
     os_grid_ms: int = 0
+    os_grid_idle_ms: int = 0
+    os_grid_idle_after_ms: int = 0
+
+    def __post_init__(self):
+        # CLI는 둘 중 하나만 주거나 격자 없이 주면 사용법 오류(64)로 멈춘다. 실험 전체를 돌린 뒤 건너뛴 줄로 알게 되기보다
+        # 설정을 읽을 때 알린다.
+        if (self.os_grid_idle_ms or self.os_grid_idle_after_ms) and not (
+                self.os_grid_ms and self.os_grid_idle_ms and self.os_grid_idle_after_ms):
+            raise ValueError(f"{self.policy}: os_grid_idle_ms·os_grid_idle_after_ms는 os_grid_ms와 함께 둘 다 줘야 합니다")
 
     @property
     def label(self) -> str:
@@ -35,6 +46,8 @@ class RunSpec:
             text += " " + " ".join(f"stay.{k}={v}" for k, v in self.stay_params)
         if self.os_grid_ms:
             text += f" grid={self.os_grid_ms / 1000:g}s"
+            if self.os_grid_idle_ms:
+                text += f"/{self.os_grid_idle_ms / 1000:g}s@{self.os_grid_idle_after_ms / 1000:g}s"
         return text
 
     @property
@@ -47,6 +60,8 @@ class RunSpec:
         parts += [f"s.{k}={v}" for k, v in self.stay_params]
         if self.os_grid_ms:
             parts.append(f"g{self.os_grid_ms}")
+        if self.os_grid_idle_ms:
+            parts += [f"gi{self.os_grid_idle_ms}", f"ga{self.os_grid_idle_after_ms}"]
         return "-".join(parts).replace("/", "_").replace(" ", "_")
 
 
@@ -61,6 +76,9 @@ def replay_args(session_dir: Path, spec: RunSpec, out_dir: Path) -> list[str]:
         args += ["--stay-param", f"{k}={v}"]
     if spec.os_grid_ms:
         args += ["--os-grid-ms", str(spec.os_grid_ms)]
+    if spec.os_grid_idle_ms:
+        args += ["--os-grid-idle-ms", str(spec.os_grid_idle_ms),
+                 "--os-grid-idle-after-ms", str(spec.os_grid_idle_after_ms)]
     return args
 
 

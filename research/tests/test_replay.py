@@ -112,3 +112,24 @@ def test_os_grid_label_key_and_args():
     assert s.key == "step_budget-os-e_m=50-ttff0-g5000"
     assert replay_args(Path("S"), s, Path("O"))[-2:] == ["--os-grid-ms", "5000"]
     assert "--os-grid-ms" not in replay_args(Path("S"), RunSpec("step_budget"), Path("O"))
+    assert "--os-grid-idle-ms" not in replay_args(Path("S"), s, Path("O"))
+
+
+def test_os_grid_idle_label_key_and_args():
+    s = RunSpec("step_budget", "os", params=(("e_m", "50"),), os_grid_ms=5000, os_grid_idle_ms=30000,
+                os_grid_idle_after_ms=60000)
+    assert s.label == "step_budget[os] e_m=50 grid=5s/30s@60s"
+    assert s.key == "step_budget-os-e_m=50-ttff0-g5000-gi30000-ga60000"
+    assert replay_args(Path("S"), s, Path("O"))[-6:] == [
+        "--os-grid-ms", "5000", "--os-grid-idle-ms", "30000", "--os-grid-idle-after-ms", "60000"]
+    # 고정 격자 재생과 라벨·폴더가 겹치지 않는다
+    fixed = RunSpec("step_budget", "os", params=(("e_m", "50"),), os_grid_ms=5000)
+    assert s.label != fixed.label and s.key != fixed.key
+
+
+def test_os_grid_idle_needs_both_and_grid():
+    for kw in ({"os_grid_ms": 5000, "os_grid_idle_ms": 30000},
+               {"os_grid_ms": 5000, "os_grid_idle_after_ms": 60000},
+               {"os_grid_idle_ms": 30000, "os_grid_idle_after_ms": 60000}):
+        with pytest.raises(ValueError, match="os_grid_idle"):
+            RunSpec("step_budget", **kw)

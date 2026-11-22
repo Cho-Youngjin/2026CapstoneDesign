@@ -4,7 +4,7 @@ import 'dart:convert';
 import 'package:device_probe/device_probe.dart' show WakeApi;
 import 'package:footstep_core/footstep_core.dart';
 
-import 'cpu_mode.dart' show sleepHeartbeatMs;
+import 'cpu_mode.dart' show sleepHeartbeatMs, sleepIdleAfterMs, sleepIdleHeartbeatMs;
 import 'mark.dart';
 import 'policy_choice.dart';
 import 'policy_session_files.dart';
@@ -45,7 +45,8 @@ class PolicyRecorder implements SessionRecorder {
 
   /// 수면 체제. 정책의 깨우기와 위치 요청 감시는 [AlarmWakeScheduler]가 받고, 단발 측위를 기다리는 동안은
   /// [HoldingLocationPort]가 footstep:fix로 CPU를 붙잡는다([location]은 실제 측위 포트다). OS 걸음은 pedometer가 아니라
-  /// 네이티브 걸음 센서 FIFO에서 깰 때마다 꺼낸다(os 감지기면 5초마다 깬다). [files]는 wakes.csv를 연 것이어야 한다
+  /// 네이티브 걸음 센서 FIFO에서 깰 때마다 꺼낸다(os 감지기면 걷는 동안 5초, 새 걸음이 60초 없으면 30초마다 깬다).
+  /// [files]는 wakes.csv를 연 것이어야 한다
   /// (PolicySessionFiles.open(sleep: true)). [startTimer]는 시험이 바꾼다.
   PolicyRecorder.sleeping({
     required this.sources,
@@ -84,6 +85,8 @@ class PolicyRecorder implements SessionRecorder {
       flush: files.flushAll,
       onError: _reportError,
       heartbeatMs: needs.osSteps ? sleepHeartbeatMs : null,
+      idleHeartbeatMs: needs.osSteps ? sleepIdleHeartbeatMs : null,
+      idleAfterMs: needs.osSteps ? sleepIdleAfterMs : null,
       batteryIntervalMs: batteryInterval.inMilliseconds,
       startTimer: startTimer,
     );

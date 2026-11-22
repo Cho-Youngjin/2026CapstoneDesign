@@ -90,6 +90,8 @@ void main() {
       cpu: const SessionCpu(
         mode: CpuMode.sleep,
         heartbeatMs: 5000,
+        idleHeartbeatMs: 30000,
+        idleAfterMs: 60000,
         batteryIntervalMs: 30000,
         exactAlarm: true,
         batteryOptExempt: true,
@@ -100,6 +102,8 @@ void main() {
     expect(json['cpu'], {
       'mode': 'sleep',
       'heartbeat_ms': 5000,
+      'idle_heartbeat_ms': 30000,
+      'idle_after_ms': 60000,
       'battery_interval_ms': 30000,
       'exact_alarm': true,
       'battery_opt_exempt': true,
@@ -109,6 +113,16 @@ void main() {
     final back = SessionMeta.fromJson(json);
     expect(back.cpuMode, CpuMode.sleep);
     expect(back.cpu?.heartbeatMs, 5000);
+    expect(back.cpu?.idleHeartbeatMs, 30000);
+    expect(back.cpu?.idleAfterMs, 60000);
+    // 적응 간격 키가 없는 11/22 전 수면 체제 meta도 읽는다(둘 다 null).
+    final beforeAdaptive = (Map<String, Object?>.of(json['cpu']! as Map<String, Object?>)
+      ..remove('idle_heartbeat_ms')
+      ..remove('idle_after_ms'));
+    final older = SessionCpu.fromJson(beforeAdaptive);
+    expect(older.heartbeatMs, 5000);
+    expect(older.idleHeartbeatMs, isNull);
+    expect(older.idleAfterMs, isNull);
     // 오류를 더하거나 끝 시각을 적어도(copyWith) cpu는 그대로다
     expect(back.withError(SessionError(at: DateTime.utc(2026, 11, 21, 2), source: 'wake', message: 'x')).cpu?.stepSource,
         'sensor');

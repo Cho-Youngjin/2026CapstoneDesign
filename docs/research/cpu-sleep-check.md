@@ -6,7 +6,7 @@
 
 ## 0. 준비
 
-- 개선판 APK: `C:\tfbuild\app\build\app\outputs\flutter-apk\app-profile.apk`(계획 Task 11에서 빌드). 사본이 바탕화면 `종설\apk` 폴더의 `발걸음_수집용_수면체제.apk`에 있다.
+- 개선판 APK: `C:\tfbuild\app\build\app\outputs\flutter-apk\app-profile.apk`(계획 Task 11에서 빌드). 사본이 바탕화면 `종설\apk` 폴더의 `발걸음_수집용_수면체제.apk`에 있다. 걸음 확인 적응 간격(11/22, 설계 11장)을 넣은 빌드는 같은 폴더의 `발걸음_수집용_수면체제_v3.apk`다.
 - 폰에는 `adb install -r <apk>`로만 설치한다. `flutter install`은 앱 데이터(세션·로그인·권한)를 지운다. 설치 전에 폰의 세션을 PC로 옮긴다.
 - 실험 화면 → 권한에서 배터리 최적화 제외를 허용하고, 설정 → 애플리케이션 → travel_footsteps → 배터리가 **제한 없음**인지 본다. 절전 앱·사용하지 않는 앱 목록에 없어야 한다.
 - 진행 중인 여행이 없어야 한다(WorkManager 1시간 체크인 측위가 끼어든다).
@@ -61,10 +61,10 @@ adb shell dumpsys alarm | Select-String -Context 0,3 "com.travelfootsteps.WAKE" 
 |---|---|---|
 | 기록 서비스 wakelock | 점검 회차 도중의 `dumpsys power`, 측정 회차는 batterystats의 앱 uid wakelock 목록 | 수면 체제 회차에 `ForegroundService:WakeLock`이 **없다** |
 | footstep wakelock | batterystats의 `footstep:wake`·`footstep:fix`·`footstep:short` 시간 합 | `wakes.csv`의 `held_ms` 합 + 측위 대기 시간(`summary.json`의 `gps_on_s`)과 비슷하다 |
-| 알람 깨움 | batterystats의 `*walarm*:com.travelfootsteps.WAKE` 횟수, `wakes.csv` 행 수 | E는 약 120/h, D(os)는 약 720/h. `wakes.csv`의 `reason`은 대부분 `alarm`(5초보다 가까운 정책 예약은 `short`)이다. 끝에 `+flush_timeout`이 붙은 행은 걸음 센서 flush가 300ms 안에 끝나지 않은 것(그대로 알람 행으로 센다)이고, `missed`·`timer`가 끼면 아래 오류 행을 본다 |
+| 알람 깨움 | batterystats의 `*walarm*:com.travelfootsteps.WAKE` 횟수, `wakes.csv` 행 수 | E는 약 120/h. D(os)는 걸음 확인 적응 간격(설계 11장, v3 빌드)부터 걷는 동안 약 720/h(5초), 서 있는 동안 약 120/h(새 걸음이 60초 없으면 30초 — 배터리 30초와 같은 때)다. 그 전 빌드의 D는 늘 약 720/h다. `wakes.csv`의 `reason`은 대부분 `alarm`(5초보다 가까운 정책 예약은 `short`)이다. 끝에 `+flush_timeout`이 붙은 행은 걸음 센서 flush가 300ms 안에 끝나지 않은 것(그대로 알람 행으로 센다)이고, `missed`·`timer`가 끼면 아래 오류 행을 본다 |
 | CPU 가동 | `analysis.gps_check`의 CPU 가동 비율·+running 횟수(아래 '분석 명령'). 세션이 없는 무기록·Doze 구간은 `--window` | E(수면)의 CPU 가동 비율과 mAh/h가 무기록과 비슷하다. 참고값: 11/17~19 깨움 체제 회차는 CPU 가동 100%·+running 0(wakelock을 계속 잡음), 기록 없는 덤프(`batterystats-idle-20261118.txt`)는 CPU 가동 7.7%·+running 87회(시간당 약 83회)다 — 수면 체제 E는 후자처럼 보여야 한다 |
 | 알람 정확도 | `wakes.csv`·`wakeups.csv`의 `delay_ms`, meta.json의 `late alarm` | 대부분 수십 ms, 2초 넘는 것이 드물다 |
-| 걸음 지연(D) | `wakes.csv`의 `oldest_step_lag_ms` | 걷는 동안 대체로 5초 + flush 안쪽 |
+| 걸음 지연(D) | `wakes.csv`의 `oldest_step_lag_ms` | 걷는 동안 대체로 5초 + flush 안쪽. v3 빌드는 쉬다가 걷기 시작한 첫 깸만 최대 30초 + flush |
 | 종료 뒤 정리 | 종료 뒤 `dumpsys sensorservice`(우리 앱의 걸음 센서 등록), `dumpsys alarm`(`com.travelfootsteps.WAKE`), `dumpsys power`(`footstep:`) | 셋 다 남아 있지 않다 |
 | 오류 | meta.json errors | `fallback awake`·`missed alarm`이 없다(`fallback awake` 회차는 분석이 뺀다) |
 | 체제 | meta.json `cpu` | 수면 체제 회차는 `mode: sleep`, `exact_alarm`·`battery_opt_exempt`가 true |
@@ -107,7 +107,7 @@ Pop-Location                # 저장소 루트로 돌아온다(다음 회차의 
 | 무기록 | 1시간 | 같은 날의 바탕 소모. 세션이 없어 `--window`로 CPU 가동·+running을 본다 |
 | E `hourly`(수면) | 2시간 | `ForegroundService:WakeLock` 없음, 알람 약 120/h, CPU 가동·mAh/h가 무기록과 비슷 |
 | Doze 강제 | 20분 | D[os]로 돌리며 Doze를 강제한다: 5초 알람이 Doze에서도 할당량 없이 오는지(`wakes.csv` 약 240행, 지연). 강제 구간을 `--window`로 본다 |
-| D `step_budget[os] e_m=50` 정지 | 1.5시간 | 5초 깨우기 비용(mAh/h), 알람 약 720/h |
+| D `step_budget[os] e_m=50` 정지 | 1.5시간 | 5초 깨우기 비용(mAh/h), 알람 약 720/h(v3 빌드로 다시 재면 약 120/h, mAh/h가 E에 가까운지) |
 | D 걷기 | 15분 | 예산 측위가 걸음 지연(평균 약 2.5초, 최대 약 5초)만큼만 늦는지, `oldest_step_lag_ms`, fixes.csv의 `steps_since_prev` |
 | B `fixed_30s` | 30분 | 30초 측위 알람의 정확도(`wakeups.csv` 지연) |
 

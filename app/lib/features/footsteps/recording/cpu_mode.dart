@@ -7,8 +7,16 @@ import 'recording_mode.dart';
 /// 기록 서비스의 반복 이벤트(repeat) 주기(ms). 깨움 체제는 이 주기로 쓰기·배터리·감지기 시계를 돌린다(설계 4-2).
 const recordingRepeatMs = 5000;
 
-/// 수면 체제에서 걸음(os 감지기)을 확인하려고 깨우는 간격(ms, 2026-11-20 수면 체제 설계 3장).
+/// 수면 체제에서 걸음(os 감지기)을 확인하려고 깨우는 간격(ms, 2026-11-20 수면 체제 설계 3장). 걷는 동안의 간격이다.
 const sleepHeartbeatMs = 5000;
+
+/// 새 걸음 없이 [sleepIdleAfterMs]가 지나면 걸음 확인을 이 간격(ms)으로 늦춘다(2026-11-22 수면 체제 설계 11장). 실기기에서
+/// 5초 확인이 서 있는 동안에도 시간당 약 600번 깨워 E의 두 배 넘게(79 대 37 mAh/h) 썼다.
+const sleepIdleHeartbeatMs = 30000;
+
+/// 새 걸음(감지 걸음이나 늘어난 누적값)이 이만큼(ms) 없으면 [sleepIdleHeartbeatMs]로 바꾼다. 새 걸음 전에는 걸음 센서를 켠
+/// 시각부터 센다.
+const sleepIdleAfterMs = 60000;
 
 /// 배터리를 읽는 간격(ms). 두 체제가 같다 — 더 성기게 하면 전하량 계단(3.7mAh) 정렬 오차가 커진다(수면 체제 설계 7장).
 const recordingBatteryIntervalMs = 30000;
@@ -41,6 +49,8 @@ class SessionCpu {
   const SessionCpu({
     required this.mode,
     this.heartbeatMs,
+    this.idleHeartbeatMs,
+    this.idleAfterMs,
     this.batteryIntervalMs,
     this.exactAlarm,
     this.batteryOptExempt,
@@ -50,6 +60,8 @@ class SessionCpu {
   factory SessionCpu.fromJson(Map<String, Object?> json) => SessionCpu(
         mode: CpuMode.values.byName(json['mode'] as String? ?? CpuMode.awake.name),
         heartbeatMs: (json['heartbeat_ms'] as num?)?.toInt(),
+        idleHeartbeatMs: (json['idle_heartbeat_ms'] as num?)?.toInt(),
+        idleAfterMs: (json['idle_after_ms'] as num?)?.toInt(),
         batteryIntervalMs: (json['battery_interval_ms'] as num?)?.toInt(),
         exactAlarm: json['exact_alarm'] as bool?,
         batteryOptExempt: json['battery_opt_exempt'] as bool?,
@@ -58,8 +70,13 @@ class SessionCpu {
 
   final CpuMode mode;
 
-  /// 깨움: 서비스 repeat 주기. 수면: 걸음 확인 간격(걸음을 쓰지 않으면 null).
+  /// 깨움: 서비스 repeat 주기. 수면: 걷는 동안의 걸음 확인 간격(걸음을 쓰지 않으면 null).
   final int? heartbeatMs;
+
+  /// 수면 체제에서 걸음을 쓸 때만: 새 걸음 없이 [idleAfterMs]가 지난 뒤의 걸음 확인 간격(2026-11-22 적응 간격). 깨움 체제와
+  /// 걸음을 쓰지 않는 정책, 그 전 세션(키 없음)은 null이다.
+  final int? idleHeartbeatMs;
+  final int? idleAfterMs;
   final int? batteryIntervalMs;
 
   /// 수면 체제를 시작할 때 읽은 정확 알람 가능 여부와 배터리 최적화 제외 여부. 깨움 체제와 읽지 못한 때는 null이다.
@@ -72,6 +89,8 @@ class SessionCpu {
   Map<String, Object?> toJson() => {
         'mode': mode.name,
         'heartbeat_ms': heartbeatMs,
+        'idle_heartbeat_ms': idleHeartbeatMs,
+        'idle_after_ms': idleAfterMs,
         'battery_interval_ms': batteryIntervalMs,
         'exact_alarm': exactAlarm,
         'battery_opt_exempt': batteryOptExempt,
@@ -101,6 +120,8 @@ Future<SessionCpu> sessionCpuFor(RecordingConfig config, WakeApi wake) async {
   return SessionCpu(
     mode: CpuMode.sleep,
     heartbeatMs: osSteps ? sleepHeartbeatMs : null,
+    idleHeartbeatMs: osSteps ? sleepIdleHeartbeatMs : null,
+    idleAfterMs: osSteps ? sleepIdleAfterMs : null,
     batteryIntervalMs: recordingBatteryIntervalMs,
     exactAlarm: caps?.canScheduleExactAlarms,
     batteryOptExempt: caps?.ignoringBatteryOptimizations,
