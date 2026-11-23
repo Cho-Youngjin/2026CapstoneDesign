@@ -111,10 +111,10 @@ sessions:
   - id: 20261123-090755-policy
     use: battery
     course: 통학 이동 약 38분 (C activity_gated, 수면 체제 v3)
-    carry: bag
+    carry: pocket
     note: 가는 길. 측위로 09:45 건물 앞, 곧바로 [기록 종료]. 연속 측위를 11번 켰다(켜진 시간 1989초, 세션의 88%)
   - id: 20261123-112227-policy
     use: battery
     course: 통학 이동 약 45분 (D step_budget[os] e_m=50, 수면 체제 v3)
-    carry: bag
+    carry: pocket
     note: 오는 길. 측위로 12:06 도착, 곧바로 [기록 종료]. 11:39~11:54 측위 실패 6회(재시도 간격이 15초→5분으로 늘어남), 11:45~11:55 걸음 0(탈것), 11:59 첫 성공 뒤 탈것 판정. 측위 요청 60회 중 8회 실패
