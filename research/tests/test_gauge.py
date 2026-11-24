@@ -30,6 +30,30 @@ def test_charge_samples_read_only_charge_values_of_the_history_block():
         (_ms("2026-11-19 14:00:05"), 3000), (_ms("2026-11-19 14:10:05"), 2990)]
 
 
+def test_charge_samples_take_the_year_from_the_reset_line():
+    lines = DUMP.splitlines()                                         # RESET:TIME이 2026년이다
+    assert charge_samples(lines, 2031)[0] == (_ms("2026-11-19 14:00:05"), 3000)
+    bare = [x for x in lines if "RESET" not in x]
+    assert charge_samples(bare, 2031)[0] == (_ms("2031-11-19 14:00:05"), 3000)
+
+
+def test_charge_samples_roll_over_new_year():
+    lines = ["Battery History:", "  12-31 23:50:00.000 RESET:TIME: 2026-12-31-23-50-00-000",
+             "  12-31 23:55:00.000 090 charge=3000", "  01-01 00:05:00.000 090 charge=2990"]
+    assert charge_samples(lines, 2026) == [(_ms("2026-12-31 23:55:00"), 3000), (_ms("2027-01-01 00:05:00"), 2990)]
+
+
+def test_gauge_log_does_not_match_the_same_day_of_another_year(tmp_path):
+    def dump(name, year, last):
+        (tmp_path / name).write_text(
+            f"Battery History:\n  11-19 13:59:00.000 RESET:TIME: {year}-11-19-13-59-00-000\n"
+            f"  11-19 14:00:00.000 090 charge=3000\n  11-19 14:10:00.000 090 charge={last}\n", encoding="utf-8")
+    dump("batterystats-20251119.txt", 2025, 2900)
+    dump("batterystats-20261119.txt", 2026, 2990)
+    r = GaugeLog.from_dir(tmp_path).rate(_ms("2026-11-19 14:00:00"), _ms("2026-11-19 14:10:00"))
+    assert r["mah_used"] == pytest.approx(10.0)
+
+
 def test_gauge_rate_interpolates_both_ends_between_updates():
     # 자는 동안 10분마다 갱신된다. 시작(5분)·끝(15분)의 값은 앞뒤 갱신 사이를 잇는다: 995 → 985.
     r = gauge_rate([(T0, 1000), (T0 + 10 * M, 990), (T0 + 20 * M, 980)], T0 + 5 * M, T0 + 15 * M)
@@ -51,6 +75,15 @@ def test_gauge_rate_stops_at_the_last_update_when_nothing_follows_the_end():
 
 def test_gauge_rate_does_not_interpolate_into_charging():
     r = gauge_rate([(T0, 1000), (T0 + 10 * M, 990), (T0 + 16 * M, 1005)], T0, T0 + 14 * M)
+    assert r["t1_ms"] == T0 + 10 * M and r["mah_used"] == pytest.approx(10.0)
+
+
+def test_gauge_rate_stops_before_a_charge_increase_inside_the_window():
+    # 마지막 battery.csv 행 뒤, [기록 종료] 전에 충전기를 꽂았다. 첫·끝 값만 보면 줄어 있어 그냥 지나간다.
+    r = gauge_rate([(T0, 1000), (T0 + 10 * M, 990), (T0 + 20 * M, 980), (T0 + 21 * M, 981)], T0, T0 + 25 * M)
+    assert r["t1_ms"] == T0 + 20 * M and r["mah_used"] == pytest.approx(20.0)
+    # 잠깐 충전한 뒤 다시 줄어도 충전 앞까지만 잰다
+    r = gauge_rate([(T0, 1000), (T0 + 10 * M, 990), (T0 + 12 * M, 995), (T0 + 22 * M, 985)], T0, T0 + 22 * M)
     assert r["t1_ms"] == T0 + 10 * M and r["mah_used"] == pytest.approx(10.0)
 
 
