@@ -43,6 +43,31 @@ def test_load_sessions_until(tmp_path):
         load_sessions(p)
 
 
+def test_load_sessions_stops(tmp_path):
+    p = tmp_path / "s.yaml"
+    one = "{from: '2026-11-24T17:58:00+09:00', to: '2026-11-24T18:32:00+09:00'}"
+    p.write_text("sessions:\n  - {id: a, use: battery, until: '2026-11-24T18:42:00+09:00', stops: [" + one + "]}\n"
+                 "  - {id: b, use: battery}\n", encoding="utf-8")
+    a, b = load_sessions(p)
+    assert a["stops_ms"] == [(1795510680000, 1795512720000)] and b["stops_ms"] == []
+
+
+@pytest.mark.parametrize("stops", [
+    "[{from: '2026-11-24T17:58:00', to: '2026-11-24T18:32:00+09:00'}]",                 # 시간대 없음
+    "[{from: '2026-11-24T18:32:00+09:00', to: '2026-11-24T17:58:00+09:00'}]",           # 거꾸로
+    "[{from: '2026-11-24T17:58:00+09:00'}]",                                            # 끝이 없음
+    "[{from: '2026-11-24T17:58:00+09:00', to: '2026-11-24T18:50:00+09:00'}]",           # until을 넘음
+    "[{from: '2026-11-24T18:00:00+09:00', to: '2026-11-24T18:20:00+09:00'},"
+    " {from: '2026-11-24T18:10:00+09:00', to: '2026-11-24T18:30:00+09:00'}]",           # 겹침
+])
+def test_load_sessions_rejects_bad_stops(tmp_path, stops):
+    p = tmp_path / "s.yaml"
+    p.write_text("sessions:\n  - {id: a, use: battery, until: '2026-11-24T18:42:00+09:00', stops: " + stops + "}\n",
+                 encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_sessions(p)
+
+
 def test_load_sessions_gps_leak(tmp_path):
     p = tmp_path / "s.yaml"
     p.write_text("sessions:\n  - {id: a, use: battery, gps_leak: full}\n  - {id: b, use: battery}\n", encoding="utf-8")

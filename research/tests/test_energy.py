@@ -4,7 +4,7 @@ import json
 import pandas as pd
 import pytest
 
-from analysis.battery import charge_rate, measured_window, read_battery
+from analysis.battery import charge_rate, measured_windows, read_battery
 from analysis.energy import gps_usage, phone_features, replay_features, sensor_flags
 from conftest import T0, make_session, write_csv
 
@@ -96,7 +96,7 @@ def test_phone_features_use_the_same_window_as_battery_run(tmp_path):
     wakes = [T0 + 31 * M, T0 + 61 * M, T0 + 125 * M]
     d = _policy_session(tmp_path, "d", {"policyId": "step_budget", "detectorId": "os", "policyParams": {"e_m": "50"}},
                         actions, fixes, cpu={"mode": "sleep"}, wakes=wakes)
-    assert measured_window(read_battery(d)) == (T0 + 30 * M, T0 + 120 * M)
+    assert measured_windows(read_battery(d)) == [(T0 + 30 * M, T0 + 120 * M)]
     f = phone_features(d)
     assert (f["window_start_ms"], f["window_end_ms"]) == (T0 + 30 * M, T0 + 120 * M)
     assert f["requests"] == 2 and f["requests_per_h"] == pytest.approx(2 / 1.5)

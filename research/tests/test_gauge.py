@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 import pandas as pd
 import pytest
 
-from analysis.battery import battery_run, battery_summary, measured_window, read_battery, read_meta
+from analysis.battery import battery_run, battery_summary, measured_windows, read_battery, read_meta
 from analysis.energy import phone_features
 from analysis.gauge import GaugeLog, charge_samples, gauge_rate
 from conftest import T0, make_session, write_csv
@@ -181,7 +181,7 @@ def test_sleep_until_cuts_the_gauge_window_and_measures_the_stay(tmp_path):
 
 def test_phone_features_count_usage_over_the_gauge_window(tmp_path):
     d = _session(tmp_path, "feat", {"mode": "sleep"})
-    assert measured_window(read_battery(d), meta=read_meta(d), gauge=FakeGauge(SAMPLES)) == (T0, T0 + 30 * M)
+    assert measured_windows(read_battery(d), meta=read_meta(d), gauge=FakeGauge(SAMPLES)) == [(T0, T0 + 30 * M)]
     f = phone_features(d, gauge=FakeGauge(SAMPLES))
     assert (f["window_start_ms"], f["window_end_ms"]) == (T0, T0 + 30 * M)
     assert f["requests"] == 1                        # 2분의 요청. 계단 맞춤 구간(10~20분)이면 0이다

@@ -203,22 +203,50 @@ def _min_ms(*values: int | None) -> int | None:
     return min(known) if known else None
 
 
-def measured_window(battery: pd.DataFrame, until_ms: int | None = None, align_steps: bool = True,
-                    meta: dict | None = None, gauge=None) -> tuple[int, int] | None:
-    """battery_run이 시간당 mAh를 잰 구간 [t0_ms, t1_ms] — until 자르기·가장 긴 충전기 분리 구간·계단 맞춤을 같은
-    순서로 한다. 잴 수 없으면(행 2개 미만, 시간 0) None."""
-    if until_ms is not None:
-        battery = battery[battery["t_ms"] <= until_ms].reset_index(drop=True)
-    meta = meta or {}
-    rate = measured_rate(battery, meta, align_steps, gauge, end_ms=_min_ms(until_ms, _ended_ms(meta)))
-    if rate["t0_ms"] is None:
+def _between(battery: pd.DataFrame, lo: int | None, hi: int | None) -> pd.DataFrame:
+    t = battery["t_ms"]
+    keep = (t >= lo if lo is not None else True) & (t <= hi if hi is not None else True)
+    return battery[keep].reset_index(drop=True) if lo is not None or hi is not None else battery
+
+
+def _combine(rates: list[dict]) -> dict:
+    """구간들을 이어 붙인 시간당 mAh. 한 구간이라도 잴 수 없으면 값을 내지 않는다(나머지만 조용히 재지 않는다)."""
+    if len(rates) == 1:
+        return rates[0]
+    sources = {r["source"] for r in rates}
+    out = {"hours": None, "mah_used": None, "mah_per_h": None, "aligned": all(r["aligned"] for r in rates),
+           "source": sources.pop() if len(sources) == 1 else "mixed"}
+    if any(r["mah_per_h"] is None for r in rates):
+        return out
+    out["hours"] = sum(r["hours"] for r in rates)
+    out["mah_used"] = sum(r["mah_used"] for r in rates)
+    out["mah_per_h"] = out["mah_used"] / out["hours"]
+    return out
+
+
+def moving_rates(battery: pd.DataFrame, meta: dict, until_ms: int | None = None, align_steps: bool = True,
+                 gauge=None, stops_ms=()) -> list[dict]:
+    """출발 ~ 목적지 도착(until, 없으면 기록 종료)에서 중간 체류(stops)를 뺀 구간마다의 measured_rate."""
+    ends = [*(s for s, _ in stops_ms), until_ms]
+    starts = [None, *(e for _, e in stops_ms)]
+    ended = _ended_ms(meta)
+    return [measured_rate(_between(battery, lo, hi), meta, align_steps, gauge, start_ms=lo, end_ms=_min_ms(hi, ended))
+            for lo, hi in zip(starts, ends)]
+
+
+def measured_windows(battery: pd.DataFrame, until_ms: int | None = None, align_steps: bool = True,
+                     meta: dict | None = None, gauge=None, stops_ms=()) -> list[tuple[int, int]] | None:
+    """battery_run이 시간당 mAh를 잰 구간들 [(t0_ms, t1_ms)] — until·중간 체류 자르기·가장 긴 충전기 분리 구간·계단
+    맞춤을 같은 순서로 한다. 한 구간이라도 잴 수 없으면(행 2개 미만, 시간 0) None."""
+    rates = moving_rates(battery, meta or {}, until_ms, align_steps, gauge, stops_ms)
+    if any(r["t0_ms"] is None for r in rates):
         return None
-    return rate["t0_ms"], rate["t1_ms"]
+    return [(r["t0_ms"], r["t1_ms"]) for r in rates]
 
 
 def battery_run(session_dir: Path, current_units: dict | None = None, align_steps: bool = True,
                 package: str = "com.travelfootsteps.app", until_ms: int | None = None,
-                still_until_ms: int | None = None, gauge=None) -> dict:
+                still_until_ms: int | None = None, gauge=None, stops_ms=()) -> dict:
     """배터리 실험 한 회(정책 실행 세션 폴더 하나).
 
     until_ms가 있으면 그 뒤 battery.csv 행을 버린다 — 도착한 뒤 [기록 종료]를 늦게 눌러 이동하지 않은 시간이 섞인 회차를
@@ -226,6 +254,8 @@ def battery_run(session_dir: Path, current_units: dict | None = None, align_step
     도착 뒤 2분부터 끝까지가 10분 이상이면 그 구간을 체류 소모(still_mah_per_h)로 따로 잰다 — 여행의 하루는 이동과
     머묾이 섞여 있어, 방식마다 머무는 동안 얼마나 쓰는지가 하루 소모를 크게 바꾼다. 체류 뒤 다시 움직였으면
     still_until_ms(sessions.yaml의 still_until)에서 체류 구간을 끝낸다.
+    stops_ms(sessions.yaml의 stops)는 이동 중간의 체류 구간이다. 이동 소모에서 빼고(출발 ~ 목적지 도착, 중간 체류 제외)
+    도착 뒤 체류와 함께 체류 소모로 잰다. 이때도 GPS 켜짐 추정은 비운다.
     """
     session_dir = Path(session_dir)
     meta = read_meta(session_dir)
@@ -242,29 +272,30 @@ def battery_run(session_dir: Path, current_units: dict | None = None, align_step
            "method": method_label(policy.get("policyId", meta.get("mode", "?")), policy.get("detectorId"),
                                   policy.get("policyParams")),
            "regime": regime(meta), "excluded": exclusion_reason(meta), "until_ms": until_ms}
-    rate = measured_rate(battery, meta, align_steps, gauge, end_ms=_min_ms(until_ms, ended_ms))
+    rate = _combine(moving_rates(battery, meta, until_ms, align_steps, gauge, stops_ms))
     # 수면 체제의 current_ua는 CPU가 깨어 있는 순간에만 읽혀 실제보다 크게 나온다(설계 2026-11-20 7장). 평균을 내지 않는다.
     current = current_rate(run, unit) if row["regime"] == AWAKE else None
     row.update({"hours": rate["hours"], "mah_used": rate["mah_used"], "mah_per_h": rate["mah_per_h"],
                 "aligned": rate["aligned"], "mah_source": rate["source"], "current_ma": current})
     row.update({"still_hours": None, "still_mah_per_h": None})
-    if until_ms is not None:
-        seg = full[full["t_ms"] >= until_ms + STILL_SETTLE_MS]
-        if still_until_ms is not None:
-            seg = seg[seg["t_ms"] <= still_until_ms]
-        seg = seg.reset_index(drop=True)
+    stays = list(stops_ms) + ([(until_ms, still_until_ms)] if until_ms is not None else [])
+    srates = []
+    for arrive, leave in stays:
+        start = arrive + STILL_SETTLE_MS
+        seg = _between(full, start, leave)
         still = longest_unplugged(seg)
         if len(still) >= 2 and int(still["t_ms"].iloc[-1]) - int(still["t_ms"].iloc[0]) >= STILL_MIN_MS:
-            srate = measured_rate(seg, meta, align_steps, gauge, start_ms=until_ms + STILL_SETTLE_MS,
-                                  end_ms=_min_ms(still_until_ms, ended_ms))
-            row.update({"still_hours": srate["hours"], "still_mah_per_h": srate["mah_per_h"]})
+            srates.append(measured_rate(seg, meta, align_steps, gauge, start_ms=start, end_ms=_min_ms(leave, ended_ms)))
+    if srates:
+        srate = _combine(srates)
+        row.update({"still_hours": srate["hours"], "still_mah_per_h": srate["mah_per_h"]})
     stats = session_dir / "batterystats.txt"
     if stats.exists():
         row.update(gps_seconds_from_batterystats(stats.read_text(encoding="utf-8", errors="replace"), package))
     else:
         row.update({"gps_s_total": None, "gps_s_app": None})
     summary = session_dir / "summary.json"
-    if summary.exists() and until_ms is None:
+    if summary.exists() and until_ms is None and not stops_ms:
         row["gps_on_s_est"] = json.loads(summary.read_text(encoding="utf-8")).get("gps_on_s")
     else:
         row["gps_on_s_est"] = None

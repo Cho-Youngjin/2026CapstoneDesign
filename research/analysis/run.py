@@ -133,7 +133,7 @@ def run_experiment(exp: Experiment, cli: DartCli, client: ReconstructClient | No
             row = None
             try:
                 row = battery_run(sdir, exp.battery["current_units"], exp.battery["align_steps"],
-                                  exp.battery["package"], s.get("until_ms"), s.get("still_until_ms"), gauge)
+                                  exp.battery["package"], s.get("until_ms"), s.get("still_until_ms"), gauge, s["stops_ms"])
                 # 시스템 GPS가 새는 위치 요청 때문에 켜져 있던 회차는 정책을 잰 것이 아니라 요약에서 뺀다(행은 남긴다).
                 if s.get("gps_leak") and not row["excluded"]:
                     row["excluded"] = f"gps_leak:{s['gps_leak']}"
@@ -143,7 +143,7 @@ def run_experiment(exp: Experiment, cli: DartCli, client: ReconstructClient | No
             if row is not None and exp.energy is not None:
                 # 배터리 지표와 따로 잡는다: actions.csv가 깨져도 battery_runs 행은 그대로 남아야 한다.
                 try:
-                    feats = phone_features(sdir, s.get("until_ms"), exp.battery["align_steps"], gauge)
+                    feats = phone_features(sdir, s.get("until_ms"), exp.battery["align_steps"], gauge, s["stops_ms"])
                     if feats is None:
                         # 재생 쪽과 같이 눈에 보이게 남긴다(battery_runs 행은 그대로, energy_runs에서는 no_features).
                         # phone_features는 actions.csv가 없을 때와 배터리 잰 구간이 없을 때 모두 None이다.

@@ -28,7 +28,8 @@ def load_sessions(path: Path) -> list[dict]:
             raise ValueError(f"세션 {s.get('id')}: gps_leak은 full·partial 중 하나이거나 비워야 합니다")
         out.append({"id": str(s["id"]), "use": s["use"], "course": s.get("course"), "carry": s.get("carry"),
                     "note": s.get("note"), "until_ms": _until_ms(s),
-                    "still_until_ms": _until_ms(s, "still_until"), "gps_leak": s.get("gps_leak")})
+                    "still_until_ms": _until_ms(s, "still_until"), "stops_ms": _stops_ms(s),
+                    "gps_leak": s.get("gps_leak")})
     ids = [s["id"] for s in out]
     if len(ids) != len(set(ids)):
         raise ValueError("sessions.yaml에 같은 id가 두 번 있습니다")
@@ -45,6 +46,20 @@ def _until_ms(s: dict, key: str = "until") -> int | None:
     if t.tzinfo is None:
         raise ValueError(f"세션 {s.get('id')}: {key}에는 시간대를 붙인다(예: 2026-11-17T17:12:30+09:00)")
     return int(t.timestamp() * 1000)
+
+
+def _stops_ms(s: dict) -> list[tuple[int, int]]:
+    """이동 중간의 체류 구간 stops: [{from, to}](시간대가 붙은 ISO 시각). 시간순이고 겹치지 않으며 until 앞에서 끝나야 한다."""
+    out = []
+    for stop in s.get("stops") or []:
+        a, b = (_until_ms({"id": s.get("id"), **stop}, k) for k in ("from", "to"))
+        if a is None or b is None or a >= b or (out and a < out[-1][1]):
+            raise ValueError(f"세션 {s.get('id')}: stops는 from < to이고 시간순으로 겹치지 않아야 합니다: {stop}")
+        out.append((a, b))
+    until = _until_ms(s)
+    if out and until is not None and out[-1][1] >= until:
+        raise ValueError(f"세션 {s.get('id')}: stops는 until 앞에서 끝나야 합니다")
+    return out
 
 
 def _as_list(v) -> list:

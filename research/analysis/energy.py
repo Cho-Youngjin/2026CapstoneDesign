@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .battery import measured_window, read_battery
+from .battery import measured_windows, read_battery
 from .session import read_meta
 
 # 걸음 정보를 쓰는 정책(앱 policy_choice.dart의 PolicySensorNeeds.stepPolicyIds와 같아야 한다). 폰은 이 정책만 걸음
@@ -79,6 +79,19 @@ def gps_usage(actions: pd.DataFrame, fixes: pd.DataFrame, t0_ms: int, t1_ms: int
             "req_duration_s": float(np.mean(durations)) / 1000 if durations else None}
 
 
+def _combine_usage(parts: list[dict]) -> dict:
+    """중간 체류로 나뉜 이동 구간들의 gps_usage를 하나로 합친다(비율은 시간, 요청 대기는 요청 수로 가중)."""
+    if len(parts) == 1:
+        return parts[0]
+    hours = sum(p["hours"] for p in parts)
+    requests = sum(p["requests"] for p in parts)
+    waits = sum(p["req_duration_s"] * p["requests"] for p in parts if p["requests"])
+    return {"hours": hours, "requests": requests, "requests_per_h": requests / hours,
+            "continuous_share": sum(p["continuous_share"] * p["hours"] for p in parts) / hours,
+            "fixes_per_h": sum(p["fixes_per_h"] * p["hours"] for p in parts) / hours,
+            "req_duration_s": waits / requests if requests else None}
+
+
 def read_actions(run_dir: Path) -> pd.DataFrame | None:
     """actions.csv의 t_ms·action. 파일이 없거나 행이 없으면 None — 모든 정책은 시작할 때 할 일을 하나 이상 내므로
     빈 파일은 '할 일 없음'이 아니라 기록이 없는 것이다. 두 열 중 하나가 빠진 예전 파일도 기록이 없는 것으로 본다
@@ -117,23 +130,23 @@ def replay_features(out_dir: Path, summary: dict, policy: str, detector: str) ->
 
 
 def phone_features(session_dir: Path, until_ms: int | None = None, align_steps: bool = True,
-                   gauge=None) -> dict | None:
+                   gauge=None, stops_ms=()) -> dict | None:
     """폰 배터리 회차 하나의 특징값. battery_run이 시간당 mAh를 잰 바로 그 구간에서 센다. 잴 구간이나 actions.csv가
     없으면 None. wakes_per_h는 수면 체제 wakes.csv의 깬 횟수(참고값, 모델에는 넣지 않는다)."""
     session_dir = Path(session_dir)
     meta = read_meta(session_dir)
-    window = measured_window(read_battery(session_dir), until_ms, align_steps, meta, gauge)
+    windows = measured_windows(read_battery(session_dir), until_ms, align_steps, meta, gauge, stops_ms)
     actions = read_actions(session_dir)
-    if window is None or actions is None:
+    if windows is None or actions is None:
         return None
-    t0, t1 = window
     policy = meta.get("policy") or {}
-    row = {"window_start_ms": t0, "window_end_ms": t1,
-           **gps_usage(actions, read_fix_kinds(session_dir), t0, t1),
+    fixes = read_fix_kinds(session_dir)
+    row = {"window_start_ms": windows[0][0], "window_end_ms": windows[-1][1],
+           **_combine_usage([gps_usage(actions, fixes, t0, t1) for t0, t1 in windows]),
            **sensor_flags(str(policy.get("policyId", "")), policy.get("detectorId"))}
     wakes = session_dir / "wakes.csv"
     row["wakes_per_h"] = None
     if wakes.exists() and wakes.stat().st_size > 0:
         w = pd.to_numeric(pd.read_csv(wakes, usecols=["t_ms"])["t_ms"], errors="coerce").dropna()
-        row["wakes_per_h"] = int(((w >= t0) & (w < t1)).sum()) / row["hours"]
+        row["wakes_per_h"] = sum(int(((w >= t0) & (w < t1)).sum()) for t0, t1 in windows) / row["hours"]
     return row

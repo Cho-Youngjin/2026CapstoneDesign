@@ -120,6 +120,24 @@ def test_sleep_runs_are_measured_from_the_dumps_folder(experiment):
     assert t["battery_summary"]["n_gauge"].tolist() == [1]
 
 
+def test_stops_in_the_session_list_are_left_out_of_the_battery_rate(experiment):
+    from datetime import datetime, timedelta, timezone
+    M = 60_000
+    iso = lambda k: datetime.fromtimestamp((T0 + k * M) / 1000, timezone(timedelta(hours=9))).isoformat()
+    # 10분마다 10, 10, 1, 1, 10, 10 mAh. 20~40분은 중간 체류
+    charge, rows = 3_700_000, []
+    for k, used in enumerate([0, 10_000, 10_000, 1_000, 1_000, 10_000, 10_000]):
+        charge -= used
+        rows.append([T0 + k * 10 * M, charge, -150, 88, 30, 0])
+    make_session(experiment.data_dir, "b1", battery=rows,
+                 meta={"mode": "policy", "policy": {"policyId": "fixed_1m", "detectorId": "os"}})
+    exp = _rewrite_sessions(experiment, "sessions:\n  - {id: b1, use: battery, stops: [{from: '%s', to: '%s'}]}\n"
+                            % (iso(20), iso(40)))
+    r = run_experiment(exp, FakeCli(), client=None)["battery_runs"].iloc[0]
+    # 계단 맞춤: 앞 구간 10~20분, 뒤 구간 50~60분 → 20 mAh ÷ 20분
+    assert r["mah_per_h"] == pytest.approx(60.0) and r["hours"] == pytest.approx(20 / 60)
+
+
 def test_run_without_server_reports_local_only(experiment):
     t = run_experiment(experiment, FakeCli(), client=None)
     assert t["path_metrics"]["method"].tolist() == ["local_straight"]
