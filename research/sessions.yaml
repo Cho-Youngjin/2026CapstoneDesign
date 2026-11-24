@@ -128,5 +128,6 @@ sessions:
   - id: 20261124-205948-policy
     use: battery
     course: 통학 이동 약 45분 (A continuous_10m, 수면 체제 v3)
+    carry: bag
     until: '2026-11-24T21:45:00+09:00'
     note: 측위로 21:44:45 도착, 약 5분 뒤 [기록 종료](21:49:43)
