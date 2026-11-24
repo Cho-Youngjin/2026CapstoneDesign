@@ -69,6 +69,7 @@ def test_repo_config_files_load():
     labels = {r.label for r in exp.runs}                                            # 보폭 학습(2026-11-21)
     assert {exp.stride["fixed_run"], exp.stride["learn_run"], exp.stride["fallback_run"]} <= labels
     assert set(exp.energy["plot_extra_runs"]) <= labels
+    assert exp.battery["dumps"] == RESEARCH / "data"                                # 수면 회차의 전하량 이력(2026-11-24)
     # 걸음 확인 적응 간격(2026-11-22)과 같은 조건의 재생도 하나 있다
     adaptive = [r for r in exp.runs if r.os_grid_idle_ms]
     assert [(r.policy, r.detector, r.params, r.os_grid_ms, r.os_grid_idle_ms, r.os_grid_idle_after_ms)
@@ -85,6 +86,14 @@ def test_token_env_overrides_yaml(tmp_path, monkeypatch):
     monkeypatch.delenv("TF_TOKEN")
     cfg.write_text("reconstruct: {}\n", encoding="utf-8")
     assert load_experiment(cfg).reconstruct["token"] == "dev-fake-token"
+
+
+def test_battery_dumps_folder_is_optional_and_relative_to_the_file(tmp_path):
+    cfg = tmp_path / "e.yaml"
+    cfg.write_text("battery: {align_steps: true}\n", encoding="utf-8")
+    assert load_experiment(cfg).battery["dumps"] is None
+    cfg.write_text("battery: {dumps: d}\n", encoding="utf-8")
+    assert load_experiment(cfg).battery["dumps"] == tmp_path / "d"
 
 
 def test_overrides(tmp_path):

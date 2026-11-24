@@ -19,6 +19,7 @@ import pandas as pd
 from .battery import battery_run, battery_summary
 from .stats import PAIRED_COLS, paired_stats
 from .config import Experiment, load_experiment, load_sessions
+from .gauge import GaugeLog
 from . import energy_model
 from .energy import phone_features, replay_features
 from .energy_report import energy_tables
@@ -46,7 +47,7 @@ _STEP_COLS = ["detector", "total_steps", "count_intervals", "manual_steps", "det
               "walk_precision", "walk_recall", "first_step_latency_s"]
 _CARRY_COLS = ["carry", "start_ms", "end_ms", "manual_steps", "detected_steps", "error_pct"]
 _BATTERY_COLS = ["session", "device", "method", "regime", "excluded", "until_ms", "hours", "mah_used", "mah_per_h",
-                 "aligned", "current_ma", "still_hours", "still_mah_per_h", "gps_s_total", "gps_s_app",
+                 "aligned", "mah_source", "current_ma", "still_hours", "still_mah_per_h", "gps_s_total", "gps_s_app",
                  "gps_on_s_est", "use"]
 SKIPPED_COLS = ["session", "what", "reason"]
 
@@ -119,6 +120,7 @@ def run_experiment(exp: Experiment, cli: DartCli, client: ReconstructClient | No
     path_rows, stay_rows, step_rows, carry_rows, skipped, battery_rows = [], [], [], [], [], []
     energy_battery, energy_replay = [], []     # 배터리 추정 모델 입력(exp.energy가 있을 때만 모은다)
     stride_rows = []                           # 보폭 학습 평가(exp.stride가 있을 때만 모은다)
+    gauge = GaugeLog.from_dir(exp.battery["dumps"]) if exp.battery["dumps"] else None
 
     for s in sessions:
         if only and s["id"] not in only:
@@ -131,7 +133,7 @@ def run_experiment(exp: Experiment, cli: DartCli, client: ReconstructClient | No
             row = None
             try:
                 row = battery_run(sdir, exp.battery["current_units"], exp.battery["align_steps"],
-                                  exp.battery["package"], s.get("until_ms"), s.get("still_until_ms"))
+                                  exp.battery["package"], s.get("until_ms"), s.get("still_until_ms"), gauge)
                 # 시스템 GPS가 새는 위치 요청 때문에 켜져 있던 회차는 정책을 잰 것이 아니라 요약에서 뺀다(행은 남긴다).
                 if s.get("gps_leak") and not row["excluded"]:
                     row["excluded"] = f"gps_leak:{s['gps_leak']}"
@@ -141,7 +143,7 @@ def run_experiment(exp: Experiment, cli: DartCli, client: ReconstructClient | No
             if row is not None and exp.energy is not None:
                 # 배터리 지표와 따로 잡는다: actions.csv가 깨져도 battery_runs 행은 그대로 남아야 한다.
                 try:
-                    feats = phone_features(sdir, s.get("until_ms"), exp.battery["align_steps"])
+                    feats = phone_features(sdir, s.get("until_ms"), exp.battery["align_steps"], gauge)
                     if feats is None:
                         # 재생 쪽과 같이 눈에 보이게 남긴다(battery_runs 행은 그대로, energy_runs에서는 no_features).
                         # phone_features는 actions.csv가 없을 때와 배터리 잰 구간이 없을 때 모두 None이다.

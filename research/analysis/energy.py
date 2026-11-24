@@ -116,16 +116,18 @@ def replay_features(out_dir: Path, summary: dict, policy: str, detector: str) ->
     return {**usage, **sensor_flags(policy, detector)}
 
 
-def phone_features(session_dir: Path, until_ms: int | None = None, align_steps: bool = True) -> dict | None:
+def phone_features(session_dir: Path, until_ms: int | None = None, align_steps: bool = True,
+                   gauge=None) -> dict | None:
     """폰 배터리 회차 하나의 특징값. battery_run이 시간당 mAh를 잰 바로 그 구간에서 센다. 잴 구간이나 actions.csv가
     없으면 None. wakes_per_h는 수면 체제 wakes.csv의 깬 횟수(참고값, 모델에는 넣지 않는다)."""
     session_dir = Path(session_dir)
-    window = measured_window(read_battery(session_dir), until_ms, align_steps)
+    meta = read_meta(session_dir)
+    window = measured_window(read_battery(session_dir), until_ms, align_steps, meta, gauge)
     actions = read_actions(session_dir)
     if window is None or actions is None:
         return None
     t0, t1 = window
-    policy = read_meta(session_dir).get("policy") or {}
+    policy = meta.get("policy") or {}
     row = {"window_start_ms": t0, "window_end_ms": t1,
            **gps_usage(actions, read_fix_kinds(session_dir), t0, t1),
            **sensor_flags(str(policy.get("policyId", "")), policy.get("detectorId"))}

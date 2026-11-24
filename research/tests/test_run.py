@@ -99,6 +99,27 @@ def test_run_experiment_end_to_end_with_fakes(experiment):
     assert (experiment.results_dir / "path_metrics.csv").exists()
 
 
+def test_sleep_runs_are_measured_from_the_dumps_folder(experiment):
+    # 수면 회차는 battery.dumps 폴더의 batterystats 이력(전하량 갱신 시각)으로 잰다. T0 = 2026-11-09 21:00 KST 무렵.
+    from datetime import datetime, timedelta, timezone
+    root = experiment.data_dir.parent
+    rows = [[T0, 3_700_000, -150, 88, 30, 0], [T0 + 1_800_000, 3_696_300, -150, 88, 30, 0],
+            [T0 + 3_600_000, 3_692_600, -150, 88, 30, 0]]
+    make_session(experiment.data_dir, "b1", battery=rows,
+                 meta={"mode": "policy", "cpu": {"mode": "sleep"}, "policy": {"policyId": "fixed_1m", "detectorId": "os"}})
+    kst = timezone(timedelta(hours=9))
+    lines = [f"  {datetime.fromtimestamp((T0 + k * 600_000) / 1000, kst):%m-%d %H:%M:%S}.000 090 charge={3700 - 4 * k}"
+             for k in range(7)]
+    (root / "dumps").mkdir()
+    (root / "dumps" / "batterystats-x.txt").write_text("Battery History:\n" + "\n".join(lines) + "\n", encoding="utf-8")
+    cfg = root / "experiments.yaml"
+    cfg.write_text(cfg.read_text(encoding="utf-8") + "battery: {dumps: dumps}\n", encoding="utf-8")
+    t = run_experiment(load_experiment(cfg), FakeCli(), client=None)
+    r = t["battery_runs"].iloc[0]
+    assert r["mah_source"] == "gauge" and r["hours"] == pytest.approx(1.0) and r["mah_per_h"] == pytest.approx(24.0)
+    assert t["battery_summary"]["n_gauge"].tolist() == [1]
+
+
 def test_run_without_server_reports_local_only(experiment):
     t = run_experiment(experiment, FakeCli(), client=None)
     assert t["path_metrics"]["method"].tolist() == ["local_straight"]

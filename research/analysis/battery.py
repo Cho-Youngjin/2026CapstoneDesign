@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -170,13 +171,46 @@ def read_battery(session_dir: Path) -> pd.DataFrame:
                     ["t_ms", "charge_uah", "current_ua", "plugged"], required=["t_ms", "charge_uah", "plugged"])
 
 
-def measured_window(battery: pd.DataFrame, until_ms: int | None = None,
-                    align_steps: bool = True) -> tuple[int, int] | None:
+def _ended_ms(meta: dict) -> int | None:
+    ended = meta.get("endedAt")
+    if not ended:
+        return None
+    return round(datetime.fromisoformat(str(ended).replace("Z", "+00:00")).timestamp() * 1000)
+
+
+def measured_rate(seg: pd.DataFrame, meta: dict, align_steps: bool = True, gauge=None,
+                  start_ms: int | None = None, end_ms: int | None = None) -> dict:
+    """가장 긴 충전기 분리 구간의 시간당 mAh(charge_rate + source).
+
+    수면 체제이고 gauge(GaugeLog)가 있으면 전하량 게이지의 갱신 시각으로 구간 전체를 잰다(gauge.py). start_ms·end_ms는
+    분리 구간이 seg의 처음·끝에 닿아 있을 때 쓸 구간 끝이다(없으면 그 행의 시각). 덤프가 없거나 battery.csv보다 짧게만
+    덮으면 계단 맞춤 값을 쓴다."""
+    run = longest_unplugged(seg)
+    rate = {**charge_rate(run, align_steps), "source": "battery_csv"}
+    if gauge is None or regime(meta) != SLEEP or run.empty:
+        return rate
+    t, all_t = run["t_ms"].to_numpy(dtype="int64"), seg["t_ms"].to_numpy(dtype="int64")
+    lo = start_ms if start_ms is not None and t[0] == all_t[0] else int(t[0])
+    hi = end_ms if end_ms is not None and t[-1] == all_t[-1] else int(t[-1])
+    g = gauge.rate(lo, hi)
+    if g is None or (rate["hours"] is not None and g["hours"] < rate["hours"]):
+        return rate
+    return {**g, "source": "gauge"}
+
+
+def _min_ms(*values: int | None) -> int | None:
+    known = [v for v in values if v is not None]
+    return min(known) if known else None
+
+
+def measured_window(battery: pd.DataFrame, until_ms: int | None = None, align_steps: bool = True,
+                    meta: dict | None = None, gauge=None) -> tuple[int, int] | None:
     """battery_run이 시간당 mAh를 잰 구간 [t0_ms, t1_ms] — until 자르기·가장 긴 충전기 분리 구간·계단 맞춤을 같은
     순서로 한다. 잴 수 없으면(행 2개 미만, 시간 0) None."""
     if until_ms is not None:
         battery = battery[battery["t_ms"] <= until_ms].reset_index(drop=True)
-    rate = charge_rate(longest_unplugged(battery), align_steps)
+    meta = meta or {}
+    rate = measured_rate(battery, meta, align_steps, gauge, end_ms=_min_ms(until_ms, _ended_ms(meta)))
     if rate["t0_ms"] is None:
         return None
     return rate["t0_ms"], rate["t1_ms"]
@@ -184,7 +218,7 @@ def measured_window(battery: pd.DataFrame, until_ms: int | None = None,
 
 def battery_run(session_dir: Path, current_units: dict | None = None, align_steps: bool = True,
                 package: str = "com.travelfootsteps.app", until_ms: int | None = None,
-                still_until_ms: int | None = None) -> dict:
+                still_until_ms: int | None = None, gauge=None) -> dict:
     """배터리 실험 한 회(정책 실행 세션 폴더 하나).
 
     until_ms가 있으면 그 뒤 battery.csv 행을 버린다 — 도착한 뒤 [기록 종료]를 늦게 눌러 이동하지 않은 시간이 섞인 회차를
@@ -201,25 +235,28 @@ def battery_run(session_dir: Path, current_units: dict | None = None, align_step
     if until_ms is not None:
         battery = battery[battery["t_ms"] <= until_ms].reset_index(drop=True)
     run = longest_unplugged(battery)
+    ended_ms = _ended_ms(meta)
     device = meta.get("deviceModel", "")
     unit = (current_units or {}).get(device, "uA")
     row = {"session": meta.get("sessionId", session_dir.name), "device": device,
            "method": method_label(policy.get("policyId", meta.get("mode", "?")), policy.get("detectorId"),
                                   policy.get("policyParams")),
            "regime": regime(meta), "excluded": exclusion_reason(meta), "until_ms": until_ms}
-    rate = charge_rate(run, align_steps)
+    rate = measured_rate(battery, meta, align_steps, gauge, end_ms=_min_ms(until_ms, ended_ms))
     # 수면 체제의 current_ua는 CPU가 깨어 있는 순간에만 읽혀 실제보다 크게 나온다(설계 2026-11-20 7장). 평균을 내지 않는다.
     current = current_rate(run, unit) if row["regime"] == AWAKE else None
     row.update({"hours": rate["hours"], "mah_used": rate["mah_used"], "mah_per_h": rate["mah_per_h"],
-                "aligned": rate["aligned"], "current_ma": current})
+                "aligned": rate["aligned"], "mah_source": rate["source"], "current_ma": current})
     row.update({"still_hours": None, "still_mah_per_h": None})
     if until_ms is not None:
         seg = full[full["t_ms"] >= until_ms + STILL_SETTLE_MS]
         if still_until_ms is not None:
             seg = seg[seg["t_ms"] <= still_until_ms]
-        still = longest_unplugged(seg.reset_index(drop=True))
+        seg = seg.reset_index(drop=True)
+        still = longest_unplugged(seg)
         if len(still) >= 2 and int(still["t_ms"].iloc[-1]) - int(still["t_ms"].iloc[0]) >= STILL_MIN_MS:
-            srate = charge_rate(still, align_steps)
+            srate = measured_rate(seg, meta, align_steps, gauge, start_ms=until_ms + STILL_SETTLE_MS,
+                                  end_ms=_min_ms(still_until_ms, ended_ms))
             row.update({"still_hours": srate["hours"], "still_mah_per_h": srate["mah_per_h"]})
     stats = session_dir / "batterystats.txt"
     if stats.exists():
@@ -248,11 +285,12 @@ def battery_summary(runs: pd.DataFrame, baseline: str | None = None, day: dict |
 
     깨움(awake)·수면(sleep) 체제는 고정 소모가 달라 한 평균에 섞지 않는다(2026-11-20 수면 체제 설계 7장). regime 열이
     없는 표(예전 결과)는 모두 깨움으로 본다.
-    n_aligned는 n회차 중 전하량 계단에 맞춰 잰(aligned) 회차 수다. n보다 작으면 일부는 처음~끝 행으로 쟀다는 뜻이다.
+    n_aligned는 n회차 중 전하량 계단에 맞춰 잰(aligned) 회차 수, n_gauge는 게이지 갱신 시각으로 잰 수면 회차 수다(gauge.py).
+    둘의 합이 n보다 작으면 일부는 처음~끝 행으로 쟀다는 뜻이다.
     baseline(GPS를 거의 안 쓰는 기준 방식, 예: hourly)이 있으면 net_mah_per_h = 평균 − 같은 체제의 기준 평균(앱 고정
     소모를 뺀 위치 수집 몫)을 낸다. day = {moving_h, still_h}가 있으면 이동·체류 소모로 하루 예상 소모(day_mah)를 낸다.
     """
-    cols = ["method", "regime", "n", "n_aligned", "mah_per_h_mean", "mah_per_h_std", "mah_per_h_lo", "mah_per_h_hi",
+    cols = ["method", "regime", "n", "n_aligned", "n_gauge", "mah_per_h_mean", "mah_per_h_std", "mah_per_h_lo", "mah_per_h_hi",
             "net_mah_per_h", "still_n", "still_mah_per_h_mean", "day_mah", "current_ma_mean", "gps_s_app_mean"]
     if runs.empty:
         return pd.DataFrame(columns=cols)
@@ -275,6 +313,7 @@ def battery_summary(runs: pd.DataFrame, baseline: str | None = None, day: dict |
         base_mean = base_means.get(reg)
         rows.append({"method": method, "regime": reg, "n": len(g),
                      "n_aligned": int(g["aligned"].fillna(False).astype(bool).sum()) if "aligned" in g else 0,
+                     "n_gauge": int((g["mah_source"] == "gauge").sum()) if "mah_source" in g else 0,
                      "mah_per_h_mean": float(v.mean()),
                      "mah_per_h_std": g["mah_per_h"].std(ddof=1) if len(g) > 1 else None,
                      "mah_per_h_lo": lo, "mah_per_h_hi": hi,

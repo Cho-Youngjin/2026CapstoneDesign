@@ -160,6 +160,7 @@ def load_experiment(path: Path, data_dir: Path | None = None, results_dir: Path 
         battery={"use": list(bat.get("use", ["battery"])),
                  "current_units": dict(bat.get("current_units") or {}),
                  "align_steps": bool(bat.get("align_steps", True)),
+                 "dumps": base / bat["dumps"] if bat.get("dumps") else None,
                  "package": bat.get("package", "com.travelfootsteps.app"),
                  "baseline": bat.get("baseline"),
                  "day": dict(bat["day"]) if bat.get("day") else None},

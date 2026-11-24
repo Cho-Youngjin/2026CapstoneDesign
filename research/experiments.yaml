@@ -120,6 +120,7 @@ reconstruct:                # 로컬 서버 복원(route-guide). 서버가 꺼�
 battery:
   use: [battery]
   align_steps: true         # 전하량 계단이 바뀐 행 사이로 잰다(device-check)
+  dumps: data               # batterystats-*.txt 폴더. 수면 체제 회차는 이 이력의 전하량 갱신 시각으로 구간 전체를 잰다(analysis/gauge.py)
   current_units:            # current_ua 열의 실제 단위(기종마다 다르다). 없으면 uA
     samsung SM-S911N: mA
   package: com.travelfootsteps.app
