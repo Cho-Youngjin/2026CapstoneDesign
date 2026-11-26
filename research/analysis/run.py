@@ -134,6 +134,8 @@ def run_experiment(exp: Experiment, cli: DartCli, client: ReconstructClient | No
             try:
                 row = battery_run(sdir, exp.battery["current_units"], exp.battery["align_steps"],
                                   exp.battery["package"], s.get("until_ms"), s.get("still_until_ms"), gauge, s["stops_ms"])
+                if s.get("scene"):
+                    row["method"] += f" @{s['scene']}"     # 통학이 아닌 회차는 통학 평균에 섞지 않는다
                 # 시스템 GPS가 새는 위치 요청 때문에 켜져 있던 회차는 정책을 잰 것이 아니라 요약에서 뺀다(행은 남긴다).
                 if s.get("gps_leak") and not row["excluded"]:
                     row["excluded"] = f"gps_leak:{s['gps_leak']}"

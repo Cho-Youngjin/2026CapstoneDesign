@@ -68,6 +68,17 @@ def test_load_sessions_rejects_bad_stops(tmp_path, stops):
         load_sessions(p)
 
 
+def test_load_sessions_scene(tmp_path):
+    p = tmp_path / "s.yaml"
+    p.write_text("sessions:\n  - {id: a, use: battery, scene: home}\n  - {id: b, use: battery}\n", encoding="utf-8")
+    a, b = load_sessions(p)
+    assert a["scene"] == "home" and b["scene"] is None
+    # 오타는 조용히 통과하면 통학 평균에 섞이므로 멈춘다
+    p.write_text("sessions:\n  - {id: a, use: battery, scene: hom}\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_sessions(p)
+
+
 def test_load_sessions_gps_leak(tmp_path):
     p = tmp_path / "s.yaml"
     p.write_text("sessions:\n  - {id: a, use: battery, gps_leak: full}\n  - {id: b, use: battery}\n", encoding="utf-8")

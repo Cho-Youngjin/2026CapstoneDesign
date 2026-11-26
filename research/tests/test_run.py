@@ -138,6 +138,18 @@ def test_stops_in_the_session_list_are_left_out_of_the_battery_rate(experiment):
     assert r["mah_per_h"] == pytest.approx(60.0) and r["hours"] == pytest.approx(20 / 60)
 
 
+def test_scene_runs_are_summarized_apart_from_commute_runs(experiment):
+    rows = [[T0, 3_700_000, -150, 88, 30, 0], [T0 + 1_800_000, 3_696_300, -150, 88, 30, 0],
+            [T0 + 3_600_000, 3_692_600, -150, 88, 30, 0]]
+    make_session(experiment.data_dir, "b2", battery=rows,
+                 meta={"mode": "policy", "policy": {"policyId": "fixed_1m", "detectorId": "os"}})
+    exp = _rewrite_sessions(experiment, "sessions:\n  - {id: b1, use: battery}\n  - {id: b2, use: battery, scene: home}\n")
+    t = run_experiment(exp, FakeCli(), client=None)
+    assert t["battery_runs"]["method"].tolist() == ["fixed_1m", "fixed_1m @home"]
+    assert t["battery_summary"]["method"].tolist() == ["fixed_1m", "fixed_1m @home"]
+    assert t["battery_summary"]["n"].tolist() == [1, 1]
+
+
 def test_run_without_server_reports_local_only(experiment):
     t = run_experiment(experiment, FakeCli(), client=None)
     assert t["path_metrics"]["method"].tolist() == ["local_straight"]
