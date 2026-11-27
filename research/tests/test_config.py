@@ -132,6 +132,16 @@ def test_battery_dumps_folder_is_optional_and_relative_to_the_file(tmp_path):
     assert load_experiment(cfg).battery["dumps"] == tmp_path / "d"
 
 
+def test_server_url_env_overrides_yaml(tmp_path, monkeypatch):
+    # 이 PC는 Windows가 9090을 예약할 때가 있어 다른 포트로 띄운 서버를 yaml을 고치지 않고 가리킨다.
+    cfg = tmp_path / "e.yaml"
+    cfg.write_text("reconstruct:\n  server_url: http://localhost:9090\n", encoding="utf-8")
+    monkeypatch.delenv("TF_SERVER_URL", raising=False)
+    assert load_experiment(cfg).reconstruct["server_url"] == "http://localhost:9090"
+    monkeypatch.setenv("TF_SERVER_URL", "http://localhost:18090")
+    assert load_experiment(cfg).reconstruct["server_url"] == "http://localhost:18090"
+
+
 def test_overrides(tmp_path):
     exp = load_experiment(RESEARCH / "experiments.yaml", data_dir=tmp_path / "d", results_dir=tmp_path / "r")
     assert exp.data_dir == tmp_path / "d" and exp.results_dir == tmp_path / "r"

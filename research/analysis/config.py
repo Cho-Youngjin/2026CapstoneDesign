@@ -170,7 +170,8 @@ def load_experiment(path: Path, data_dir: Path | None = None, results_dir: Path 
         stay_max_distance_m=float(stays.get("max_distance_m", 100)),
         local_straight=bool(c.get("local_straight", True)),
         reconstruct={"enabled": bool(rec.get("enabled", False)),
-                     "server_url": rec.get("server_url", "http://localhost:9090"),
+                     # Windows가 9090을 예약할 때가 있어 다른 포트로 띄운 서버를 환경변수로 가리킨다(토큰과 같은 방식).
+                     "server_url": os.environ.get("TF_SERVER_URL") or rec.get("server_url", "http://localhost:9090"),
                      # 실제 토큰을 YAML(저장소에 커밋됨)에 적지 않게 환경변수가 우선한다. YAML 기본값은 로컬 더미 토큰이다.
                      "token": os.environ.get("TF_TOKEN") or rec.get("token", "dev-fake-token"),
                      "timeout_s": float(rec.get("timeout_s", 120)),

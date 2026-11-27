@@ -113,9 +113,10 @@ reconstruct:                # 로컬 서버 복원(route-guide). 서버가 꺼�
     - nearest
     - osrm_match
     - osrm_match_radius
-    - hmm_steps             # β·σ 하한은 analysis.tune으로 정한 뒤 아래처럼 고정한다
-    - {name: hmm_nosteps, method: hmm_steps, hmm: {useSteps: false}}
-    # - {name: hmm_steps_tuned, method: hmm_steps, hmm: {betaM: 10, sigmaMinM: 5}}
+    # β·σ 하한은 analysis.tune(pilot 4세션, step_budget[os] e_m=50)으로 2026-11-27에 골랐다: β 50(격자 끝값), σ 하한 3.
+    # 조합 15개의 pilot P95 평균이 21.4~22.5m로 거의 같았다. 절제판(hmm_nosteps)도 같은 값을 쓴다.
+    - {name: hmm_steps, method: hmm_steps, hmm: {betaM: 50, sigmaMinM: 3}}
+    - {name: hmm_nosteps, method: hmm_steps, hmm: {betaM: 50, sigmaMinM: 3, useSteps: false}}
 
 battery:
   use: [battery]
@@ -137,9 +138,9 @@ stats:                      # 세션 단위 짝 비교(analysis/stats.py) → re
   seed: 0
 
 tune:                       # `python -m analysis.tune` — pilot 세션만 쓴다
-  runs:
+  runs:                     # 2026-11-27: 배터리 실험의 제안 방식(os 감지기)으로 바꿨다(그 전은 adaptive)
     - policy: step_budget
-      detector: adaptive
+      detector: os
       params: {e_m: 50}
   betas: [2, 5, 10, 20, 50]
   sigmas: [3, 5, 10]
