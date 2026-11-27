@@ -45,6 +45,9 @@ osrm:
   base-urls:
     KR: ${OSRM_BASE_URL:}
     JP: ${OSRM_BASE_URL_JP:}
+  # OSRM 호출 하나를 기다리는 시간(초). 넘기면 차단기가 30초 동안 OSRM을 부르지 않는다(HttpOsrmClient).
+  # 앱은 5초, 연구 분석을 로컬에서 돌릴 때만 늘린다(docs/research/route-guide.md).
+  timeout-seconds: ${OSRM_TIMEOUT_SECONDS:5}
 
 server:
   port: 8080
