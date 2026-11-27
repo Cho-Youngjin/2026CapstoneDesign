@@ -73,7 +73,7 @@ cd research
 
 | 파일 | 내용 |
 |---|---|
-| `path_metrics.csv` | 재생 × 복원 방법마다: 정답 점 수, 경로까지 거리 평균·P95(전체·도보·탈것), 복원 경로 길이·정답 이동거리·이동거리 오차 %, 측위 횟수, 시간당 측위, 추정 GPS 켜짐(초), fallback 구간 비율(`fallback_share`) |
+| `path_metrics.csv` | 재생 × 복원 방법마다: 정답 점 수, 경로까지 거리 평균·P95(전체·도보·탈것), 복원 경로 길이·정답 이동거리·이동거리 오차 %, 측위 횟수, 시간당 측위, 추정 GPS 켜짐(초), fallback 구간 비율(`fallback_share`), **정답도 도로에 맞춘 오차**(`road_mean_m`·`road_p95_m`·`road_walk_p95_m`·`road_vehicle_p95_m`, 도로에 맞춘 정답 점 비율 `road_matched_share`) |
 | `stay_metrics.csv` | 재생마다: 검출·정답 머문 곳 수, 일치 수, 정밀도·재현율·F1 |
 | `step_metrics.csv` | 세션 × 감지기: 총 걸음, 걸음 수 오차(Σ 기준 부호 있는 %·구간별 \|%\| 평균), 탈것 가짜 걸음(합·분당), 보행 판정 정밀도·재현율, 첫 걸음까지 지연(초) |
 | `step_counts_by_carry.csv` | 걸음 세기 구간마다 휴대 위치·직접 센 수·감지 수·오차 % |
@@ -104,6 +104,7 @@ cd research
 
 - `local_straight`는 서버 `straight`와 달리 머문 곳 중심 치환·10분 공백(`estimated`) 처리를 하지 않는다. 서버 없이 도는 기준선이다.
 - 경로 오차는 '가장 가까운 경로까지 거리'라 시간 순서를 보지 않는다. 같은 길을 되돌아온 경로에서는 오차가 실제보다 작게 나온다.
+- **`road_*` 열(2026-11-27)**: 정답 GPS 점은 인도·건물 옆이라 도로 중심선에서 5~10m 떨어져 있어(실측 중앙값), 도로에 맞춘 복원(`osrm_match_radius`·`hmm_steps`)은 기존 오차에서 그만큼 손해를 본다. 그래서 정답 점도 같은 OSRM 도보 도로망에 `/match`로 맞춰(점마다 도로 위 위치, 시각 유지, `analysis/road_truth.py`) 복원 경로와 견준 값을 함께 낸다. 서버 복원을 켤 때만 계산하고 OSRM 주소는 `reconstruct.osrm_url`(기본 `http://localhost:5001`, 환경변수 `TF_OSRM_URL`)이다. 도로에 못 맞춘 정답 점(지하, 단지 안 길 등)은 빼므로 `road_matched_share`가 낮은 세션은 일부 구간만 본 값이다. 결과는 `results/road_truth/<세션>.csv`에 남는다.
 - 배터리–오차 곡선(1번 그림)은 본 실험만 그린다(ttff 0, 파라미터가 없거나 `e_m` 하나). 절제 실험·ttff 민감도는 `path_metrics.csv`로 본다. 실기기 mAh판(`1_tradeoff_mah.png`)은 배터리 방식 이름과 재생 이름이 같을 때만 점이 찍힌다(예: `step_budget[adaptive] e_m=50`). 머문 곳 F1(3번 그림)도 본 실험 재생만 그린다. 라벨에 `grid=5s`가 붙은 재생(`os_grid_ms: 5000`)은 수면 체제 D와 같은 조건(OS 걸음을 5초 격자에만 넘김, 설계 2026-11-20 5장)이라 곡선에 넣지 않고 `path_metrics.csv`에서 실기기 D와 견준다. `grid=5s/30s@60s`(적응 격자, 같은 설계 11장)는 11/22 뒤 빌드(v3)의 D와 같은 조건이며 마찬가지로 표에서만 본다.
 - 정답 GPS 자체에도 오차가 있다(설계 10장 위험 7). 실내 정지 구간은 정답이 약 7초 간격이다.
 - 세션 데이터(`research/data/`)와 결과(`research/results/`)는 커밋하지 않는다. 가상환경(`research/.venv/`)도 올리지 않는다.

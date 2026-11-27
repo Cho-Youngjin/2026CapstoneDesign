@@ -174,6 +174,8 @@ def load_experiment(path: Path, data_dir: Path | None = None, results_dir: Path 
                      "server_url": os.environ.get("TF_SERVER_URL") or rec.get("server_url", "http://localhost:9090"),
                      # 실제 토큰을 YAML(저장소에 커밋됨)에 적지 않게 환경변수가 우선한다. YAML 기본값은 로컬 더미 토큰이다.
                      "token": os.environ.get("TF_TOKEN") or rec.get("token", "dev-fake-token"),
+                     # 정답 점을 도로에 맞출 OSRM(road_truth.py). 서버 복원을 켤 때만 쓴다.
+                     "osrm_url": os.environ.get("TF_OSRM_URL") or rec.get("osrm_url", "http://localhost:5001"),
                      "timeout_s": float(rec.get("timeout_s", 120)),
                      "skip_all_fallback": bool(rec.get("skip_all_fallback", True)),
                      "methods": _methods(rec.get("methods", ["straight", "osrm_match_radius", "hmm_steps"]))},

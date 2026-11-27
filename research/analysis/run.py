@@ -20,6 +20,7 @@ from .battery import battery_run, battery_summary
 from .stats import PAIRED_COLS, paired_stats
 from .config import Experiment, load_experiment, load_sessions
 from .gauge import GaugeLog
+from .road_truth import OsrmMatcher, RoadTruthUnavailable, road_metrics, road_truth
 from . import energy_model
 from .energy import phone_features, replay_features
 from .energy_report import energy_tables
@@ -54,7 +55,8 @@ SKIPPED_COLS = ["session", "what", "reason"]
 
 def table_columns() -> dict[str, list[str]]:
     """표마다 고정 열. 지표 열은 지표 함수에 빈 입력을 넣어 나온 키에서 뽑는다(열 목록을 따로 베끼면 어긋나므로)."""
-    path_cols = list(path_metrics(pd.DataFrame(columns=["t_ms", "lat", "lng"]), [], []))
+    path_cols = list(path_metrics(pd.DataFrame(columns=["t_ms", "lat", "lng"]), [], [])) + \
+        list(road_metrics(None, [], []))
     stay_cols = list(stay_scores([], []))
     return {"path_metrics": _BASE_COLS + _RUN_COLS + ["method"] + path_cols,
             "stay_metrics": _BASE_COLS + _RUN_COLS + stay_cols,
@@ -112,7 +114,8 @@ def _all_fallback(method: dict, segments: list[dict]) -> bool:
 
 
 def run_experiment(exp: Experiment, cli: DartCli, client: ReconstructClient | None,
-                   only: list[str] | None = None, force: bool = False) -> dict[str, pd.DataFrame]:
+                   only: list[str] | None = None, force: bool = False, matcher=None) -> dict[str, pd.DataFrame]:
+    """matcher(OsrmMatcher)가 있으면 세션마다 정답 점도 도로에 맞춰 경로 지표에 road_* 열을 더한다(road_truth.py)."""
     sessions = load_sessions(exp.sessions_file)
     methods = ([{"name": LOCAL, "method": LOCAL, "hmm": None}] if exp.local_straight else []) + \
         (exp.reconstruct["methods"] if client is not None else [])
@@ -168,6 +171,12 @@ def run_experiment(exp: Experiment, cli: DartCli, client: ReconstructClient | No
             skipped.append({"session": s["id"], "what": "session", "reason": f"{type(e).__name__}: {e}"})
             continue
         base = {"session": s["id"], "use": s["use"], "course": s["course"]}
+        road = None
+        if matcher is not None:
+            try:
+                road = road_truth(truth, matcher, exp.results_dir / "road_truth" / f"{s['id']}.csv", force)
+            except (RoadTruthUnavailable, *SESSION_ERRORS) as e:
+                skipped.append({"session": s["id"], "what": "road_truth", "reason": f"{type(e).__name__}: {e}"})
 
         for spec in exp.runs:
             out = exp.results_dir / "replay" / s["id"] / spec.key
@@ -221,7 +230,8 @@ def run_experiment(exp: Experiment, cli: DartCli, client: ReconstructClient | No
                                         "reason": "모든 구간이 직선 대체(fallback) — OSRM이 꺼져 있는 것 같다"})
                         continue
                     path_rows.append({**run_info, "method": m["name"],
-                                      **path_metrics(truth, segs, vehicles, exp.truth_min_hop_m)})
+                                      **path_metrics(truth, segs, vehicles, exp.truth_min_hop_m),
+                                      **road_metrics(road, segs, vehicles)})
                 except (ServerUnavailable, ReconstructError) as e:
                     skipped.append({"session": s["id"], "what": what, "reason": str(e)})
                 except SESSION_ERRORS as e:
@@ -361,7 +371,8 @@ def main(argv: list[str] | None = None) -> int:
     rec = exp.reconstruct
     client = None if a.no_reconstruct or not rec["enabled"] else \
         ReconstructClient(rec["server_url"], rec["token"], rec["timeout_s"])
-    tables = run_experiment(exp, cli, client, a.session, a.force)
+    matcher = OsrmMatcher(rec["osrm_url"]) if client is not None and rec.get("osrm_url") else None
+    tables = run_experiment(exp, cli, client, a.session, a.force, matcher)
     write_tables(tables, exp.results_dir)
     if exp.plots and not a.no_plots:
         from .plots import make_all

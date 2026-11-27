@@ -150,6 +150,27 @@ def test_scene_runs_are_summarized_apart_from_commute_runs(experiment):
     assert t["battery_summary"]["n"].tolist() == [1, 1]
 
 
+def test_road_truth_columns_come_from_the_matcher(experiment):
+    # 도로가 정답보다 북쪽 10m에 있다고 흉내 낸다. straight 복원(북쪽 10m 평행선)은 도로 정답과 0m가 된다.
+    def matcher(points):
+        return [dict(zip(("lat", "lng"), offset(p["lat"], p["lng"], 0, 10))) for p in points]
+
+    t = run_experiment(experiment, FakeCli(), FakeClient(), matcher=matcher)
+    p = t["path_metrics"].set_index("method")
+    assert p.loc["straight", "road_p95_m"] == pytest.approx(0.0, abs=0.01)
+    assert p.loc["local_straight", "road_p95_m"] == pytest.approx(10.0, abs=0.01)
+    assert p.loc["straight", "road_matched_share"] == pytest.approx(1.0)
+    assert (experiment.results_dir / "road_truth" / "p1.csv").exists()
+    # 도로에 못 닿으면 그 세션은 road_ 열만 비우고 건너뛴 이유를 남긴다
+    from analysis.road_truth import RoadTruthUnavailable
+
+    def down(points):
+        raise RoadTruthUnavailable("꺼짐")
+    t = run_experiment(experiment, FakeCli(), FakeClient(), force=True, matcher=down)
+    assert t["path_metrics"]["road_p95_m"].isna().all()
+    assert "road_truth" in t["skipped"]["what"].tolist()
+
+
 def test_run_without_server_reports_local_only(experiment):
     t = run_experiment(experiment, FakeCli(), client=None)
     assert t["path_metrics"]["method"].tolist() == ["local_straight"]

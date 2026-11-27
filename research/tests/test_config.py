@@ -142,6 +142,15 @@ def test_server_url_env_overrides_yaml(tmp_path, monkeypatch):
     assert load_experiment(cfg).reconstruct["server_url"] == "http://localhost:18090"
 
 
+def test_osrm_url_for_road_truth(tmp_path, monkeypatch):
+    cfg = tmp_path / "e.yaml"
+    cfg.write_text("reconstruct: {}\n", encoding="utf-8")
+    monkeypatch.delenv("TF_OSRM_URL", raising=False)
+    assert load_experiment(cfg).reconstruct["osrm_url"] == "http://localhost:5001"
+    monkeypatch.setenv("TF_OSRM_URL", "http://localhost:5555")
+    assert load_experiment(cfg).reconstruct["osrm_url"] == "http://localhost:5555"
+
+
 def test_overrides(tmp_path):
     exp = load_experiment(RESEARCH / "experiments.yaml", data_dir=tmp_path / "d", results_dir=tmp_path / "r")
     assert exp.data_dir == tmp_path / "d" and exp.results_dir == tmp_path / "r"
