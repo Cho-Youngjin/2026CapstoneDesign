@@ -189,6 +189,11 @@ sessions:
     carry: bag
     until: '2026-11-27T12:45:00+09:00'
     note: 오는 길. 측위로 12:44:55 도착, 12:47:05 [기록 종료]. 측위 요청 91회 중 37회 실패
+  - id: 20261128-005356-policy
+    use: battery
+    scene: home
+    course: 집, 화면 꺼짐, 밤 6.3시간 정지 (B fixed_30s, 수면 체제 v3)
+    note: 시작 78%. 00:53~07:09. 측위 731회 모두 성공. 덤프(11/29 00:49) 전에 충전으로 batterystats 이력이 지워져 battery.csv 계단 맞춤으로 잰다
   # 2026-11-27 팀원이 보낸 정답 기록 12개(바탕화면 2026CapstoneData). 계획대로 평가용이다(조정은 pilot 4개로만 한다)
   - id: 20261119-072510-groundTruth
     use: eval
