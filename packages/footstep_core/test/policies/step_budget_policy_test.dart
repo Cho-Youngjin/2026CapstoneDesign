@@ -103,6 +103,59 @@ void main() {
     });
   });
 
+  group('탈것 최소 간격(vehicle_gap_s, 2026-11-29)', () {
+    // inVehicle()과 같은 길로 탈것이 되게 하고, 탈것이 된 측위(64초)를 받고 낸 할 일을 돌려준다.
+    (StepBudgetPolicy, Fix, List<PolicyAction>) becomeVehicle(StepBudgetPolicy p) {
+      final (_, f0) = started(p);
+      p.onEvent(step(2000, StepState.otherMotion), at(2000, f0));
+      p.onEvent(wake(32000, 'probe1#1'), at(32000, f0));
+      final probe1 = fixAt(33000);
+      p.onEvent(ok(probe1), at(33000, probe1));
+      p.onEvent(wake(63000, 'probe2#2'), at(63000, probe1));
+      final probe2 = fixAt(64000, dLat: 0.003);
+      return (p, probe2, p.onEvent(ok(probe2), at(64000, probe2)));
+    }
+
+    test('켜면 time_speed 규칙이 더 일찍 깨우려 해도 탈것에서는 그 간격보다 빨리 재지 않는다', () {
+      // 약 334m / 31초 ≈ 10.8m/s: 끄면 (50 − 5) / 10.8 ≈ 4.2초 → 최소 5초 뒤(69초)다.
+      final (_, _, off) = becomeVehicle(StepBudgetPolicy(firstCheckMs: fiveMin));
+      expect(off, [const WakeAt(tMs: 69000, tag: 'vehicle#3')]);
+
+      final (p, v, on) = becomeVehicle(StepBudgetPolicy(firstCheckMs: fiveMin, vehicleGapMs: 30000));
+      expect(on, [const WakeAt(tMs: 94000, tag: 'vehicle#3')]);
+      expect(p.stateLabel, 'vehicle');
+      expect(p.params['vehicle_gap_s'], 30);
+
+      // 시속 약 40km로 계속 달리는 동안에도 측위 사이는 30초 이상이다.
+      final (times, _) = ride(p, v, on.single as WakeAt, place: (t) => 0.003 + 0.0001 * (t - 64000) / 1000, maxFixes: 6);
+      expect(times, hasLength(6));
+      for (var i = 1; i < times.length; i++) {
+        expect(times[i] - times[i - 1], greaterThanOrEqualTo(30000));
+      }
+    });
+
+    test('걷기·정지 규칙은 바꾸지 않는다: 켠 정책과 끈 정책이 같은 할 일을 낸다', () {
+      List<List<PolicyAction>> walkThenStay(StepBudgetPolicy p) {
+        final (_, f0) = started(p);
+        final f1 = fixAt(32000, dLat: 0.0004);
+        final f2 = fixAt(71000, dLat: 0.0004);
+        return [
+          p.onEvent(step(2000, StepState.walking), at(2000, f0)),
+          p.onEvent(step(31000, StepState.walking, 61), at(31000, f0)),
+          p.onEvent(ok(f1), at(32000, f1)),
+          p.onEvent(step(40000, StepState.still), at(40000, f1)),
+          p.onEvent(wake(70000, 'stay#1'), at(70000, f1)),
+          p.onEvent(ok(f2), at(71000, f2)),
+        ];
+      }
+
+      final off = walkThenStay(StepBudgetPolicy(firstCheckMs: fiveMin));
+      expect(off[1], [const RequestFix()]);
+      expect(off[3], [const WakeAt(tMs: 70000, tag: 'stay#1')]);
+      expect(walkThenStay(StepBudgetPolicy(firstCheckMs: fiveMin, vehicleGapMs: 30000)), off);
+    });
+  });
+
   group('보행', () {
     test('마지막 오차 + 걸음 수 × 보폭이 E를 넘을 때만 측위하고, 응답을 기다리는 동안은 다시 요청하지 않는다', () {
       final (p, f0) = started();

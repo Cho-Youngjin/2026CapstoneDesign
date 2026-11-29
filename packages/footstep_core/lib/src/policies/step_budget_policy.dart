@@ -43,7 +43,14 @@ class StepBudgetPolicy implements CollectionPolicy, ReportsState, ReportsStats {
     this.firstCheckMs = 60000,
     this.strideLearn = false,
     this.strideQuantile = 0.75,
+    this.vehicleGapMs = 0,
   }) : _learner = strideLearn ? StrideLearner(initialM: strideM, quantile: strideQuantile) : null;
+
+  /// 탈것에서 측위 사이 최소 간격(2026-11-29). 0이면 끈다(이전과 같다). 켜면 time_speed 규칙이 더 일찍 깨우려 해도
+  /// 이 간격보다 빨리 재지 않는다. 평가용 14세션에서 탈것 구간의 D는 B(30초)의 2~2.5배를 쟀지만, 도로 맞춤 복원으로
+  /// 그리면 탈것 P95가 B와 비슷했다(12m 대 13m) — 6~15초 간격이 정확도를 거의 더하지 않고 배터리만 썼다.
+  /// 걷기·정지 규칙은 건드리지 않는다.
+  final int vehicleGapMs;
 
   /// 오차 예산 E(m).
   final double errorBudgetM;
@@ -168,6 +175,8 @@ class StepBudgetPolicy implements CollectionPolicy, ReportsState, ReportsStats {
     'first_check_s': firstCheckMs ~/ 1000,
     // 보폭 학습을 켰을 때만 남긴다 — 끈 결과 파일(summary.json)은 이전과 같다.
     if (strideLearn) ...{'stride_learn': true, 'stride_q': strideQuantile},
+    // 탈것 최소 간격도 켰을 때만 남긴다(같은 까닭).
+    if (vehicleGapMs > 0) 'vehicle_gap_s': vehicleGapMs ~/ 1000,
   };
 
   @override
@@ -409,9 +418,12 @@ class StepBudgetPolicy implements CollectionPolicy, ReportsState, ReportsStats {
   }
 
   /// time_speed 규칙: 지금 오차 + 속도 × 경과 시간이 예산을 넘는 시각에 다시 잰다. 탈것이라 판단한 속도
-  /// 하한(시속 12km)을 둬, 신호 대기로 잠깐 멈춘 속도 때문에 너무 오래 쉬지 않게 한다.
-  List<PolicyAction> _armVehicle(Fix fix) =>
-      _arm(_Purpose.vehicle, fix.tMs + _waitMs(fix.accuracyM, math.max(_vehicleSpeedMps, vehicleSpeedMps)));
+  /// 하한(시속 12km)을 둬, 신호 대기로 잠깐 멈춘 속도 때문에 너무 오래 쉬지 않게 한다. [vehicleGapMs]를 켜면
+  /// 그보다 빨리 깨우지 않는다.
+  List<PolicyAction> _armVehicle(Fix fix) => _arm(
+    _Purpose.vehicle,
+    fix.tMs + math.max(_waitMs(fix.accuracyM, math.max(_vehicleSpeedMps, vehicleSpeedMps)), vehicleGapMs),
+  );
 
   List<PolicyAction> _onFailure(int nowMs) {
     _awaiting = false;

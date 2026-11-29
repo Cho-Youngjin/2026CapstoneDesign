@@ -52,6 +52,13 @@ void main() {
       'first_check_s': 60,
     });
     expect((createPolicy('step_budget', {'first_check_s': '300'}) as StepBudgetPolicy).firstCheckMs, 300000);
+    // 탈것 최소 간격: 주면 켜지고 params에 남는다. 안 주면 꺼져 있고 params(summary.json)는 이전과 같다.
+    final gap = createPolicy('step_budget', {'vehicle_gap_s': '30'}) as StepBudgetPolicy;
+    expect(gap.vehicleGapMs, 30000);
+    expect(gap.params['vehicle_gap_s'], 30);
+    expect((createPolicy('step_budget') as StepBudgetPolicy).vehicleGapMs, 0);
+    expect(createPolicy('step_budget').params.containsKey('vehicle_gap_s'), isFalse);
+    expect(() => createPolicy('step_budget', {'vehicle_gap_s': '0'}), throwsArgumentError);
     expect(() => createPolicy('step_budget', {'use_steps': 'no'}), throwsArgumentError);
     expect(() => createPolicy('step_budget', {'e_m': '0'}), throwsArgumentError);
   });

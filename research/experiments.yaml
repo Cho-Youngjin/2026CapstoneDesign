@@ -90,6 +90,17 @@ runs:                       # 정책 × 설정. 목록 값은 모든 조합으�
     os_grid_ms: 5000
     os_grid_idle_ms: 30000
     os_grid_idle_after_ms: 60000
+  # 탈것 최소 간격(2026-11-29, 결과를 본 뒤 정한 변형): 탈것에서 D가 B의 2~2.5배를 쟀지만 도로 맞춤 시 탈것 P95가
+  # B와 비슷했다(12 대 13m). 탈것에서만 30·60초보다 빨리 재지 않게 한다. 아래 격자판은 실기기 v4 D와 같은 조건이다
+  - policy: step_budget
+    detector: os
+    params: {e_m: 50, vehicle_gap_s: [30, 60]}
+  - policy: step_budget
+    detector: os
+    params: {e_m: 50, vehicle_gap_s: 30}
+    os_grid_ms: 5000
+    os_grid_idle_ms: 30000
+    os_grid_idle_after_ms: 60000
   # 측위 지연 민감도(설계 10장 위험 4)
   - policy: step_budget
     detector: adaptive

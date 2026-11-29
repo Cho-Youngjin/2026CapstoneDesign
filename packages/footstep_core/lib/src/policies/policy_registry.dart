@@ -60,6 +60,7 @@ CollectionPolicy createPolicy(String id, [Map<String, String> params = const {}]
     case 'step_budget':
       reader.allowOnly(const {
         'e_m', 'stride_m', 'use_steps', 'suppress_still', 'vehicle_probe', 'first_check_s', 'stride_learn', 'stride_q',
+        'vehicle_gap_s',
       });
       final strideLearn = reader.flag('stride_learn', false);
       // 학습을 끈 채 분위수만 주면 아무 효과가 없다 — 실험 설정 오타로 보고 멈춘다.
@@ -77,6 +78,8 @@ CollectionPolicy createPolicy(String id, [Map<String, String> params = const {}]
         firstCheckMs: (reader.positive('first_check_s', 60) * 1000).round(),
         strideLearn: strideLearn,
         strideQuantile: strideQ,
+        // 안 주면 0(끔). 주면 양수여야 한다 — 0을 주는 건 설정 실수로 본다.
+        vehicleGapMs: params.containsKey('vehicle_gap_s') ? (reader.positive('vehicle_gap_s', 30) * 1000).round() : 0,
       );
     default:
       throw ArgumentError('알 수 없는 정책: $id (가능: ${policyIds.join(', ')})');
