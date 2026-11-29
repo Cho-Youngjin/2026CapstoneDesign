@@ -194,6 +194,44 @@ sessions:
     scene: home
     course: 집, 화면 꺼짐, 밤 6.3시간 정지 (B fixed_30s, 수면 체제 v3)
     note: 시작 78%. 00:53~07:09. 측위 731회 모두 성공. 덤프(11/29 00:49) 전에 충전으로 batterystats 이력이 지워져 battery.csv 계단 맞춤으로 잰다
+  - id: 20261129-005513-policy
+    use: battery
+    scene: home
+    course: 집, 화면 꺼짐, 밤 11.7시간 정지 (D step_budget[os] e_m=50, 수면 체제 v3)
+    note: 시작 94%. 00:55~12:38. 화면은 시작·끝에만, 걸음 0. 측위 143회 모두 성공
+  # 2026-11-29 외출: 45분 남짓마다 방식을 기계적으로 바꿨다(D-B-A-B-D, 충전 없이 이어서). 머묾·탈것 시각은 적지 않았다.
+  # 우연히 D 두 구간은 탈것 이동(측위의 82~90%가 vehicle 상태), B·A 구간은 14:45~18:08 실내에서 GPS가 켜진 채 위치를
+  # 못 잡았다(batterystats gps 켜짐 확인). 그래서 구간끼리 D 대 B를 견주면 조건이 다르다.
+  - id: 20261129-130706-policy
+    use: battery
+    scene: outing
+    course: 외출 1구간 55분 (D step_budget[os] e_m=50, 수면 체제 v3) - 대부분 탈것 이동
+    carry: pocket
+    note: 13:07~14:01. 측위 203회 중 200회 성공(vehicle 164회). 걸음 약 1430
+  - id: 20261129-140149-policy
+    use: battery
+    scene: outing
+    course: 외출 2구간 108분 (B fixed_30s, 수면 체제 v3) - 14:45부터 실내, GPS가 위치를 못 잡음
+    carry: pocket
+    note: 14:01~15:49. 측위 211회 중 62회 성공(마지막 성공 14:44). 게이지로 14:02~14:44 97.4, 14:45~15:49 152.2 mAh/h
+  - id: 20261129-155002-policy
+    use: battery
+    scene: outing
+    course: 외출 3구간 69분 (A continuous_10m, 수면 체제 v3) - 실내, GPS가 켜진 채 위치를 하나도 못 잡음
+    carry: pocket
+    note: 15:50~16:59. 연속 측위 0회
+  - id: 20261129-165915-policy
+    use: battery
+    scene: outing
+    course: 외출 4구간 70분 (B fixed_30s, 수면 체제 v3) - 실내, GPS가 위치를 못 잡음
+    carry: pocket
+    note: 16:59~18:08. 측위 136회 요청 중 성공 0
+  - id: 20261129-180901-policy
+    use: battery
+    scene: outing
+    course: 외출 5구간 52분 (D step_budget[os] e_m=50, 수면 체제 v3) - 대부분 탈것 이동
+    carry: pocket
+    note: 18:09~19:01. 측위 210회 중 205회 성공(vehicle 184회). 걸음 약 1390
   # 2026-11-27 팀원이 보낸 정답 기록 12개(바탕화면 2026CapstoneData). 계획대로 평가용이다(조정은 pilot 4개로만 한다)
   - id: 20261119-072510-groundTruth
     use: eval
