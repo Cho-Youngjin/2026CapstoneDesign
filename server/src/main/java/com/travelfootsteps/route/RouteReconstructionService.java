@@ -178,19 +178,28 @@ public class RouteReconstructionService {
 
     /** 3단계: 한 덩어리를 도보·탈것으로 나눠 잇는다. 점 사이의 종류는 도착하는 점의 상태로 정한다. */
     private List<RouteSegment> reconstructRun(ReconstructMethod method, List<Waypoint> run, HmmOptions options) {
-        Reconstructor reconstructor = reconstructors.get(method);
         List<RouteSegment> out = new ArrayList<>();
         int from = 0;
         while (from < run.size() - 1) {
             SegmentKind kind = kindOf(run.get(from + 1));
             int to = from + 1;
             while (to + 1 < run.size() && kindOf(run.get(to + 1)) == kind) to++;
+            Reconstructor reconstructor = reconstructors.get(methodFor(method, kind));
             for (Reconstructor.Piece piece : reconstructor.reconstruct(COUNTRY, run.subList(from, to + 1), options)) {
                 out.add(new RouteSegment(kind, piece.coords(), piece.fallback()));
             }
             from = to;
         }
         return out;
+    }
+
+    /**
+     * 구간 종류에 실제로 쓸 방법. hybrid만 종류에 따라 갈리고(걷기 straight, 탈것 hmm_steps), 나머지는 요청한 방법 그대로다.
+     * hybrid는 reconstructors 맵에 따로 넣지 않는다 — 이미 있는 두 Reconstructor를 구간마다 골라 쓰는 규칙일 뿐이다.
+     */
+    private static ReconstructMethod methodFor(ReconstructMethod method, SegmentKind kind) {
+        if (method != ReconstructMethod.HYBRID) return method;
+        return kind == SegmentKind.VEHICLE ? ReconstructMethod.HMM_STEPS : ReconstructMethod.STRAIGHT;
     }
 
     private static SegmentKind kindOf(Waypoint arriving) {
