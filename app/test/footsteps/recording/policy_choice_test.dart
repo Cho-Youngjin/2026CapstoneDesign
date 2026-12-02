@@ -51,6 +51,21 @@ void main() {
     expect((gated.accel, gated.osSteps, gated.activity), (false, false, true));
   });
 
+  test('Q 표 정책은 표가 걸음을 쓰는 변형일 때만 걸음 센서를 켠다', () {
+    PolicySensorNeeds needs(String table) => PolicySensorNeeds.of(
+          PolicyChoice(policyId: 'q_table', detectorId: 'os', policyParams: {'table': table}),
+        );
+
+    final steps = needs('fixed_since_sq_l0.7');
+    expect((steps.accel, steps.osSteps, steps.activity), (false, true, false));
+    final learned = needs('learned_since_l0.7');
+    expect((learned.accel, learned.osSteps, learned.activity), (false, true, false));
+    final none = needs('none_l1'); // 걸음을 보지 않는 변형
+    expect((none.accel, none.osSteps, none.activity), (false, false, false));
+    final unknown = needs('nope');
+    expect((unknown.accel, unknown.osSteps, unknown.activity), (false, false, false));
+  });
+
   test('상태 메시지는 정책 상태와 측위 뒤 걸음 수를 함께 오가고, 키가 없으면 null이다', () {
     final status = RecorderStatus(
       startedAt: DateTime.utc(2026, 11, 11),
