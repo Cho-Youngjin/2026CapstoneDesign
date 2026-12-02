@@ -6,10 +6,12 @@ void main() {
     expect(policyIds, [
       'hourly', 'fixed_30s', 'fixed_1m', 'fixed_5m', 'continuous_10m',
       'speed_adaptive', 'time_speed', 'time_speed_still', 'still_suppress', 'activity_gated', 'step_trigger',
-      'step_budget',
+      'step_budget', 'q_table',
     ]);
     for (final id in policyIds) {
-      expect(createPolicy(id).id, id);
+      // q_table은 배운 표 이름이 있어야 만든다(기본 표를 두지 않는다 — 어느 표인지 결과에 늘 남기려고).
+      final params = id == 'q_table' ? {'table': qTables.keys.first} : const <String, String>{};
+      expect(createPolicy(id, params).id, id);
     }
     expect(createPolicy('hourly').params, {'interval_s': 3600});
     expect(createPolicy('fixed_5m').params, {'interval_s': 300});

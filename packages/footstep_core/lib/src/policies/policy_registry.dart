@@ -3,6 +3,8 @@ import 'activity_gated_policy.dart';
 import 'collection_policy.dart';
 import 'continuous_policy.dart';
 import 'fixed_interval_policy.dart';
+import 'q_table_policy.dart';
+import 'q_tables.dart';
 import 'speed_adaptive_policy.dart';
 import 'step_budget_policy.dart';
 import 'step_trigger_policy.dart';
@@ -14,7 +16,7 @@ import 'time_speed_policy.dart';
 const policyIds = [
   'hourly', 'fixed_30s', 'fixed_1m', 'fixed_5m', 'continuous_10m',
   'speed_adaptive', 'time_speed', 'time_speed_still', 'still_suppress', 'activity_gated', 'step_trigger',
-  'step_budget',
+  'step_budget', 'q_table',
 ];
 
 /// id와 파라미터(문자열 k=v)로 정책을 만든다. 모르는 id·파라미터, 양수가 아닌 숫자는 ArgumentError다.
@@ -81,6 +83,21 @@ CollectionPolicy createPolicy(String id, [Map<String, String> params = const {}]
         // 안 주면 0(끔). 주면 양수여야 한다 — 0을 주는 건 설정 실수로 본다.
         vehicleGapMs: params.containsKey('vehicle_gap_s') ? (reader.positive('vehicle_gap_s', 30) * 1000).round() : 0,
       );
+    case 'q_table':
+      // Q-학습으로 배운 표(2026-12-01). 표는 research가 만든 q_tables.dart에 이름으로 들어 있다.
+      // table_low를 주면 배터리 20% 미만에서 그 표로 바꾼다(배터리를 고려한 족적, 2026-12-01).
+      reader.allowOnly(const {'table', 'table_low'});
+      final name = params['table'];
+      final table = name == null ? null : qTables[name];
+      if (table == null) {
+        throw ArgumentError('q_table에는 table=<이름>이 필요합니다 (가능: ${qTables.keys.join(', ')})');
+      }
+      final lowName = params['table_low'];
+      final lowTable = lowName == null ? null : qTables[lowName];
+      if (lowName != null && lowTable == null) {
+        throw ArgumentError('모르는 table_low: $lowName (가능: ${qTables.keys.join(', ')})');
+      }
+      return QTablePolicy(name: name!, table: table, lowName: lowName, lowTable: lowTable);
     default:
       throw ArgumentError('알 수 없는 정책: $id (가능: ${policyIds.join(', ')})');
   }

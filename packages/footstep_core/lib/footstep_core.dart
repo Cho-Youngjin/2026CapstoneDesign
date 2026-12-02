@@ -18,6 +18,8 @@ export 'src/policies/collection_policy.dart';
 export 'src/policies/continuous_policy.dart';
 export 'src/policies/fixed_interval_policy.dart';
 export 'src/policies/policy_registry.dart';
+export 'src/policies/q_table_policy.dart';
+export 'src/policies/q_tables.dart';
 export 'src/policies/speed_adaptive_policy.dart';
 export 'src/policies/step_budget_policy.dart';
 export 'src/policies/step_trigger_policy.dart';
