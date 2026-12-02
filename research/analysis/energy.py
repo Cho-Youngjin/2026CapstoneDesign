@@ -26,11 +26,21 @@ FEATURE_COLS = ["hours", "requests", "requests_per_h", "continuous_share", "fixe
                 "os_steps", "activity", "accel"]
 
 
-def sensor_flags(policy: str, detector: str | None) -> dict:
-    """정책이 폰에서 켜는 센서(앱 PolicySensorNeeds.of와 같은 규칙). 값은 0/1."""
-    steps = policy in STEP_POLICIES
+def sensor_flags(policy: str, detector: str | None, params: dict | None = None) -> dict:
+    """정책이 폰에서 켜는 센서(앱 PolicySensorNeeds.of와 같은 규칙). 값은 0/1.
+    q_table은 표의 보폭 변형이 none이 아니면 걸음을 쓴다(앱 _qTableUsesSteps, 2026-12-01)."""
+    steps = policy in STEP_POLICIES or (policy == "q_table" and _q_table_uses_steps((params or {}).get("table")))
     return {"os_steps": int(steps and detector == "os"), "accel": int(steps and detector not in (None, "os")),
             "activity": int(policy == "activity_gated")}
+
+
+def _q_table_uses_steps(name) -> bool:
+    """q_tables.dart의 그 표 변형이 none이 아닌가. 모르는 표면 앱처럼 걸음을 켜지 않는다."""
+    from .phone_q_audit import load_table   # 순환 없음 — 늦게 읽어 energy만 쓰는 곳은 Dart 파일을 열지 않는다
+    try:
+        return load_table(str(name))["variant"] != "none"
+    except (KeyError, OSError):
+        return False
 
 
 def _overlap(a: int, b: int, t0: int, t1: int) -> int:
@@ -126,7 +136,7 @@ def replay_features(out_dir: Path, summary: dict, policy: str, detector: str) ->
     if actions is None:
         return None
     usage = gps_usage(actions, read_fix_kinds(out_dir), int(summary["start_ms"]), int(summary["end_ms"]))
-    return {**usage, **sensor_flags(policy, detector)}
+    return {**usage, **sensor_flags(policy, detector, summary.get("policy_params"))}
 
 
 def phone_features(session_dir: Path, until_ms: int | None = None, align_steps: bool = True,
@@ -143,7 +153,7 @@ def phone_features(session_dir: Path, until_ms: int | None = None, align_steps: 
     fixes = read_fix_kinds(session_dir)
     row = {"window_start_ms": windows[0][0], "window_end_ms": windows[-1][1],
            **_combine_usage([gps_usage(actions, fixes, t0, t1) for t0, t1 in windows]),
-           **sensor_flags(str(policy.get("policyId", "")), policy.get("detectorId"))}
+           **sensor_flags(str(policy.get("policyId", "")), policy.get("detectorId"), policy.get("policyParams"))}
     wakes = session_dir / "wakes.csv"
     row["wakes_per_h"] = None
     if wakes.exists() and wakes.stat().st_size > 0:

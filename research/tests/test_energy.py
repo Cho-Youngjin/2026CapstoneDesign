@@ -27,6 +27,12 @@ def test_sensor_flags_follow_app_rules():
     # 걸음을 쓰지 않는 정책은 감지기를 골라도 센서를 켜지 않는다(앱 PolicySensorNeeds)
     assert sensor_flags("time_speed", "adaptive") == {"os_steps": 0, "accel": 0, "activity": 0}
     assert sensor_flags("fixed_30s", "os") == {"os_steps": 0, "accel": 0, "activity": 0}
+    # Q 표는 보폭 변형이 none이 아닐 때만 걸음 센서를 켠다(앱 _qTableUsesSteps)
+    q = {"table": "fixed_since_sq_retry_l0.7_e5"}
+    assert sensor_flags("q_table", "os", q) == {"os_steps": 1, "accel": 0, "activity": 0}
+    assert sensor_flags("q_table", "os", {"table": "none_l1"})["os_steps"] == 0
+    assert sensor_flags("q_table", "os", {"table": "없는_표"})["os_steps"] == 0
+    assert sensor_flags("q_table", "os")["os_steps"] == 0
 
 
 def test_gps_usage_counts_requests_and_continuous_share_inside_window():

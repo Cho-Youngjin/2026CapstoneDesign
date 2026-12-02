@@ -12,7 +12,9 @@ import yaml
 
 from .replay import RunSpec
 
-USES = {"pilot", "eval", "battery"}
+# holdout: Q 표를 고정한 뒤(docs/research/q-table-freeze.md) 받은 정답 기록. 학습·설정 고르기(qlearn·qnested·tune)는
+# pilot·eval만 읽으므로 holdout은 experiments_holdout.yaml로 한 번만 평가한다.
+USES = {"pilot", "eval", "battery", "holdout"}
 # 배터리 회차인데 시스템 GPS가 정책과 상관없이 켜져 있던 정도(sessions.yaml 머리말 참고). 이런 회차는 정책 비교에서 뺀다.
 GPS_LEAK = {None, "full", "partial"}
 # 통학이 아닌 배터리 회차(집에 둔 정지, 주말 외출). 방식 이름 뒤에 @장면을 붙여 통학 회차와 따로 요약한다.
@@ -20,7 +22,8 @@ SCENES = {None, "home", "outing"}
 
 
 def load_sessions(path: Path) -> list[dict]:
-    """세션 목록. use는 pilot(파라미터 정하기)·eval(평가, 파라미터를 정할 때 보지 않는다)·battery(배터리 실험)."""
+    """세션 목록. use는 pilot(파라미터 정하기)·eval(평가, 파라미터를 정할 때 보지 않는다)·battery(배터리 실험)·
+    holdout(표 고정 뒤 받은 정답 기록, 사전 고정 평가에만 쓴다)."""
     data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
     out = []
     for s in data.get("sessions") or []:

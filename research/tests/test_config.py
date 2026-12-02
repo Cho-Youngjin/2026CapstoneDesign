@@ -23,6 +23,8 @@ def test_load_sessions_validates(tmp_path):
     p = tmp_path / "s.yaml"
     p.write_text("sessions:\n  - {id: a, use: pilot}\n  - {id: b, use: eval, course: x}\n", encoding="utf-8")
     assert [s["use"] for s in load_sessions(p)] == ["pilot", "eval"]
+    p.write_text("sessions:\n  - {id: h, use: holdout}\n", encoding="utf-8")
+    assert [s["use"] for s in load_sessions(p)] == ["holdout"]
     p.write_text("sessions:\n  - {id: a, use: test}\n", encoding="utf-8")
     with pytest.raises(ValueError):
         load_sessions(p)
@@ -98,7 +100,7 @@ def test_repo_config_files_load():
     assert {m["name"] for m in exp.reconstruct["methods"]} >= {"straight", "osrm_match_radius", "hmm_steps"}
     assert exp.tune["betas"] == [2, 5, 10, 20, 50] and exp.tune["sigmas"] == [3, 5, 10]
     assert any(r.policy == "step_budget" and r.detector == "adaptive" for r in exp.runs)
-    assert all(s["use"] in {"pilot", "eval", "battery"} for s in load_sessions(exp.sessions_file))
+    assert all(s["use"] in {"pilot", "eval", "battery", "holdout"} for s in load_sessions(exp.sessions_file))
     assert any(r.policy == "step_budget" and r.detector == "os" and r.os_grid_ms == 5000 for r in exp.runs)
     assert exp.energy["regime"] == "sleep" and exp.energy["min_support"] == 2      # 배터리 추정 모델(2026-11-21)
     assert exp.stats["targets"] == ["step_budget[os] e_m=50", "step_budget[os] e_m=50 stride_learn=true"]
@@ -106,10 +108,23 @@ def test_repo_config_files_load():
     assert {exp.stride["fixed_run"], exp.stride["learn_run"], exp.stride["fallback_run"]} <= labels
     assert set(exp.energy["plot_extra_runs"]) <= labels
     assert exp.battery["dumps"] == RESEARCH / "data"                                # 수면 회차의 전하량 이력(2026-11-24)
-    # 걸음 확인 적응 간격(2026-11-22)과 같은 조건의 재생도 하나 있다
+    # 걸음 확인 적응 간격(2026-11-22)과 같은 조건의 재생: D와 새 D(탈것 최소 간격 30초, 5507b0b)
     adaptive = [r for r in exp.runs if r.os_grid_idle_ms]
     assert [(r.policy, r.detector, r.params, r.os_grid_ms, r.os_grid_idle_ms, r.os_grid_idle_after_ms)
-            for r in adaptive] == [("step_budget", "os", (("e_m", "50"),), 5000, 30000, 60000)]
+            for r in adaptive] == [("step_budget", "os", (("e_m", "50"),), 5000, 30000, 60000),
+                                   ("step_budget", "os", (("e_m", "50"), ("vehicle_gap_s", "30")), 5000, 30000, 60000)]
+
+
+def test_holdout_config_matches_freeze():
+    """사전 고정 평가 설정(docs/research/q-table-freeze.md): holdout만, ttff 0, Q 고정 표 대 B·D·새 D."""
+    exp = load_experiment(RESEARCH / "experiments_holdout.yaml")
+    assert exp.uses == ["holdout"] and exp.battery["use"] == []
+    assert all(r.ttff == 0 for r in exp.runs)
+    assert {r.label for r in exp.runs} == {"fixed_30s", "step_budget[os] e_m=50",
+                                           "step_budget[os] e_m=50 vehicle_gap_s=30",
+                                           "q_table[os] table=fixed_since_sq_retry_l0.7_e5"}
+    assert exp.stats["targets"] == ["q_table[os] table=fixed_since_sq_retry_l0.7_e5"]
+    assert exp.stats["use"] == ["holdout"]
 
 
 def test_token_env_overrides_yaml(tmp_path, monkeypatch):
