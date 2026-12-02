@@ -1,0 +1,73 @@
+# Q-학습 정책을 서버 복원까지 거쳐 평가한다(2026-12-01). experiments.yaml과 같은 세션·정답·지표, 비교 정책만 줄였다.
+# research/에서 `.venv/Scripts/python -m analysis.run --config experiments_q.yaml` (서버·한국 OSRM이 켜져 있어야 한다).
+# Q 표는 eval 14세션으로 여러 설정을 견준 뒤 고른 것이다(사후 선택) — 표를 배울 때는 한 세션씩 뺐지만, 이 재생은
+# 모든 세션으로 배운 내보낸 표(q_tables.dart)를 쓰므로 세션별 값은 학습에 쓴 세션 위의 값이다.
+sessions: sessions.yaml
+data_dir: data/sessions
+results_dir: results/q_e2e
+footstep_core: ../packages/footstep_core
+
+use: [eval]
+ttff: 0
+
+truth:
+  max_accuracy_m: 20
+  min_hop_m: 10
+
+stays:
+  min_truth_stay_s: 600
+  min_overlap: 0.5
+  max_distance_m: 100
+
+runs:
+  - policy: fixed_30s
+  - policy: step_budget
+    detector: os
+    params: {e_m: 50}
+  - policy: step_budget
+    detector: os
+    params: {e_m: 50, vehicle_gap_s: 30}
+  - policy: q_table
+    detector: os
+    params: {table: fixed_since_sq_retry_l0.7_e5}   # 2026-12-02 고정 표(docs/research/q-table-freeze.md)
+  # 실기기 수면 체제와 같은 걸음 격자(걷는 동안 5초, 새 걸음 60초 없으면 30초)
+  - policy: q_table
+    detector: os
+    params: {table: fixed_since_sq_retry_l0.7_e5}
+    os_grid_ms: 5000
+    os_grid_idle_ms: 30000
+    os_grid_idle_after_ms: 60000
+
+step_detectors: []
+
+local_straight: true
+
+reconstruct:
+  enabled: true
+  server_url: http://localhost:18090
+  token: dev-fake-token
+  timeout_s: 120
+  skip_all_fallback: true
+  methods:
+    - {name: hmm_steps, method: hmm_steps, hmm: {betaM: 50, sigmaMinM: 3}}
+    - {name: hybrid, method: hybrid, hmm: {betaM: 50, sigmaMinM: 3}}
+
+battery:
+  use: [battery]
+  align_steps: true
+  dumps: data
+  current_units:
+    samsung SM-S911N: mA
+  package: com.travelfootsteps.app
+  baseline: hourly
+  day: {moving_h: 3, still_h: 9}
+
+stats:
+  target:
+    - q_table[os] table=fixed_since_sq_retry_l0.7_e5
+  use: [eval]
+  metrics: [p95_m, mean_m, gps_on_s, fixes, vehicle_p95_m, walk_p95_m]
+  bootstrap: 2000
+  seed: 0
+
+plots: false
