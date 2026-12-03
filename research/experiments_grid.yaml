@@ -1,0 +1,54 @@
+# 걷는 동안 걸음 확인 깨우기 간격(수면 체제 격자)을 늘리면 정확도·측위 수가 어떻게 바뀌는가(2026-12-03).
+# 폰은 지금 걷는 동안 5초, 새 걸음이 60초 없으면 30초마다 깬다. 깨우기 한 번 ≈ 0.057 mAh(analysis.wake_grid, 폰 28회차 맞춤).
+# research/에서: python -m analysis.run --config experiments_grid.yaml → python -m analysis.wake_grid
+# 서버 복원은 하지 않는다(로컬 직선 지표만).
+sessions: sessions.yaml
+data_dir: data/sessions
+results_dir: results/grid
+footstep_core: ../packages/footstep_core
+
+use: [eval]
+ttff: 0
+
+truth:
+  max_accuracy_m: 20
+  min_hop_m: 10
+
+stays:
+  min_truth_stay_s: 600
+  min_overlap: 0.5
+  max_distance_m: 100
+
+runs:
+  - policy: q_table
+    detector: os
+    params: {table: fixed_since_sq_retry_l0.7_e5}
+    os_grid_ms: [5000, 10000, 15000, 20000, 30000]
+    os_grid_idle_ms: 30000
+    os_grid_idle_after_ms: 60000
+  - policy: step_budget
+    detector: os
+    params: {e_m: 50}
+    os_grid_ms: [5000, 10000, 15000, 20000, 30000]
+    os_grid_idle_ms: 30000
+    os_grid_idle_after_ms: 60000
+  - policy: fixed_30s
+
+step_detectors: []
+
+local_straight: true
+
+reconstruct:
+  enabled: false
+
+battery:
+  use: []
+
+stats:
+  target: []
+  use: [eval]
+  metrics: [walk_p95_m]
+  bootstrap: 0
+  seed: 0
+
+plots: false
