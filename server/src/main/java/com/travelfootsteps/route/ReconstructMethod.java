@@ -12,7 +12,10 @@ public enum ReconstructMethod {
     NEAREST("nearest"),
     OSRM_MATCH("osrm_match"),
     OSRM_MATCH_RADIUS("osrm_match_radius"),
-    HMM_STEPS("hmm_steps");
+    HMM_STEPS("hmm_steps"),
+    // 걷기 구간은 straight, 탈것 구간은 hmm_steps로 잇는다. 걷기는 도로 맞춤이 오히려 오차를 키우고(골목·건물 사이를
+    // 도로로 돌림), 탈것은 직선이 도로를 가로질러 지도에서 어색하기 때문이다(2026-11-30 평가용 14세션 비교).
+    HYBRID("hybrid");
 
     private final String wireName;
 

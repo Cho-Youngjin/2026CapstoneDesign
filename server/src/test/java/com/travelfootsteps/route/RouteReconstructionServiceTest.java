@@ -145,6 +145,25 @@ class RouteReconstructionServiceTest {
     }
 
     @Test
+    void hybrid는_걷기_구간을_직선으로_탈것_구간을_hmm_steps로_잇는다() {
+        List<TrackPoint> points = List.of(walking(0, 0, 0), walking(60, 50, 30),
+                p(120, 150, 10, null, "vehicle"), p(180, 250, 5, null, "vehicle"));
+        RouteReconstructionService service = new RouteReconstructionService(new GridOsrm());
+
+        ReconstructResponse response = service.reconstruct(request(ReconstructMethod.HYBRID, points, List.of()));
+
+        assertThat(response.method()).isEqualTo(ReconstructMethod.HYBRID);
+        assertThat(response.segments()).extracting(RouteSegment::kind)
+                .containsExactly(SegmentKind.WALK, SegmentKind.VEHICLE);
+        assertThat(response.segments()).extracting(RouteSegment::fallback).containsOnly(false);
+        // 걷기: 도로(y=0)에서 30m 떨어진 점도 그대로 직선으로 잇는다
+        assertThat(response.segments().get(0).coords()).containsExactly(at(0, 0), at(50, 30));
+        // 탈것: 도로 위로 붙인다(끝점 (250, 5) → 가로 길 y=0)
+        List<GeoPoint> vehicle = response.segments().get(1).coords();
+        assertAt(vehicle.get(vehicle.size() - 1), 250, 0);
+    }
+
+    @Test
     void OSRM이_꺼져_있으면_방법마다_직선으로_대신하고_fallback을_붙인다() {
         List<TrackPoint> points = List.of(walking(0, 0, 0), walking(60, 60, 40), walking(900, 200, 100), walking(960, 300, 100));
         RouteReconstructionService service = new RouteReconstructionService(new GridOsrm(true));

@@ -8,7 +8,12 @@ import org.springframework.test.web.client.ExpectedCount;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
 
+import com.sun.net.httpserver.HttpServer;
+
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.Executors;
 import java.net.SocketTimeoutException;
 import java.util.ArrayList;
 import java.util.List;
@@ -35,6 +40,42 @@ class HttpOsrmClientTest {
     private final RestClient.Builder builder = RestClient.builder();
     private final MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
     private final HttpOsrmClient client = new HttpOsrmClient(builder.build(), PROPS);
+
+    // 연구 분석(hmm_steps·match 복원)은 OSRM /match 한 번이 5초를 넘길 때가 있다. 그러면 차단기가 30초 동안
+    // 모든 호출을 직선으로 채운다. 대기 시간을 osrm.timeout-seconds로 늘릴 수 있어야 한다(기본은 5초 그대로).
+    @Test
+    void 읽기_대기_시간은_설정으로_정한다() throws Exception {
+        HttpServer slow = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        slow.createContext("/", exchange -> {
+            try {
+                Thread.sleep(1500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            byte[] body = """
+                    {"code":"Ok","waypoints":[{"distance":1.0,"location":[139.7672,35.6811]}]}
+                    """.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        slow.setExecutor(Executors.newCachedThreadPool());
+        slow.start();
+        try {
+            OsrmProperties props = new OsrmProperties("foot",
+                    Map.of("JP", "http://127.0.0.1:" + slow.getAddress().getPort()));
+            GeoPoint tokyo = new GeoPoint(35.6812, 139.7671);
+
+            HttpOsrmClient patient = new HttpOsrmClient(RestClient.builder(), props, 5);
+            assertThat(patient.nearest("JP", tokyo, 50)).contains(new GeoPoint(35.6811, 139.7672));
+
+            HttpOsrmClient hasty = new HttpOsrmClient(RestClient.builder(), props, 1);
+            assertThat(hasty.nearest("JP", tokyo, 50)).isEmpty();
+        } finally {
+            slow.stop(0);
+        }
+    }
 
     @Test
     void nearest는_도로_위_좌표를_lat_lng_순서로_돌려준다() {

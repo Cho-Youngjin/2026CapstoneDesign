@@ -10,7 +10,7 @@ R1로 기록한 세션 폴더를 PC에서 재생해, 각 수집 방식이 '어�
 ```bash
 dart run footstep_core:replay --session <세션 폴더> --policy <정책 id> --out <결과 폴더> \
   [--param k=v ...] [--detector os|brajdic|adaptive] [--detector-param k=v ...] [--ttff 초] \
-  [--stay-param k=v ...]
+  [--stay-param k=v ...] [--os-grid-ms ms [--os-grid-idle-ms ms --os-grid-idle-after-ms ms]]
 ```
 
 예: `dart run footstep_core:replay --session ../../research/data/sessions/20261109-213324-groundTruth --policy time_speed --param e_m=25 --ttff 5 --out ../../research/results/replay/s1-time_speed-e25-ttff5`
@@ -28,7 +28,7 @@ dart run footstep_core:replay --session <세션 폴더> --policy <정책 id> --o
 | `time_speed` | EnTracked·RAPS: 마지막 오차 + 속도 × 시간 > E이면 측위(속도 하한 1.4m/s) | `e_m`(기본 50) |
 | `time_speed_still` | `time_speed` + EnTracked(4.1절)의 멈춤 감지: 걸음 감지기가 정지면 다음 측위를 미루고(예약 시각도 건너뜀), 다시 움직이면 남은 예약을 버리고 바로 측위(멈춤↔움직임 판정이 자주 바뀌는 감지기에서는 측위가 늘어난다). 측위 실패 재시도는 정지 중에도 한다 | `e_m`(기본 50) |
 | `still_suppress` | Zhuang 외(2010): 1분마다 확인, 직전·이번 확인이 모두 정지면 건너뜀, 억제 중에도 5분마다 확인 측위 | `interval_s`(기본 60), `verify_s`(기본 300) |
-| `step_budget` | **제안**: 보행은 '오차 + 걸음 수 × 보폭 > E'일 때(최소 5초 간격), 정지는 30초 이어지면 한 번 + 확인(첫 간격 60초에서 두 배씩 늘려 5분까지), 기타 움직임은 확인 측위 두 번으로 탈것(시속 12km 이상)이면 time_speed 규칙(감지기 정지와 측위상 한 자리가 2분, GPS가 흔들리면 E 안 5분 넘을 때만 정지로). 탈것이 아니면 측위마다 마지막 좋은 측위(오차 ≤ E)와 견주어, 그사이 걸은 거리(걸음 수 × 보폭)보다 E 넘게 옮겼으면 탈것(오차 > E인 측위는 건너뛰고 걸음은 이어 모은다) | `e_m`(50), `stride_m`(0.75), `use_steps`·`suppress_still`·`vehicle_probe`(true, 절제 실험. `vehicle_probe=false`는 걸음 없는 이동 판정도 끈다), `first_check_s`(60) |
+| `step_budget` | **제안**: 보행은 '오차 + 걸음 수 × 보폭 > E'일 때(최소 5초 간격), 정지는 30초 이어지면 한 번 + 확인(첫 간격 60초에서 두 배씩 늘려 5분까지), 기타 움직임은 확인 측위 두 번으로 탈것(시속 12km 이상)이면 time_speed 규칙(감지기 정지와 측위상 한 자리가 2분, GPS가 흔들리면 E 안 5분 넘을 때만 정지로). 탈것이 아니면 측위마다 마지막 좋은 측위(오차 ≤ E)와 견주어, 그사이 걸은 거리(걸음 수 × 보폭)보다 E 넘게 옮겼으면 탈것(오차 > E인 측위는 건너뛰고 걸음은 이어 모은다) | `e_m`(50), `stride_m`(0.75), `use_steps`·`suppress_still`·`vehicle_probe`(true, 절제 실험. `vehicle_probe=false`는 걸음 없는 이동 판정도 끈다), `first_check_s`(60), `stride_learn`(false — 켜면 보행 예산의 보폭을 정책이 잰 측위로 배운다, 2026-11-21 설계)·`stride_q`(0.75, 학습할 때만) |
 | `step_trigger` | 걸음 수만으로 측위하는 선행연구 계열 기준선(Höpfner & Schirmer 2012, SensTrack 2013 단순화): 마지막 측위 뒤 걸음이 E ÷ 보폭(50m면 67걸음)에 이르면 잰다. 실패하면 그만큼 더 걸은 뒤 재시도. 걸음이 없으면(탈것·정지) 재지 않는다 | `e_m`(50), `stride_m`(0.75) |
 | `activity_gated` | 상용 방식: 활동 인식 STILL이면 연속 측위 끔, 움직임이면 켬 | 없음 |
 
@@ -50,6 +50,31 @@ dart run footstep_core:replay --session <세션 폴더> --policy <정책 id> --o
 
 예: `--stay-param use_still=false --stay-param min_stay_s=300`
 
+## 폰 수면 체제 흉내 (`--os-grid-ms`, 적응 격자)
+
+배터리 실험의 수면 체제(설계 `docs/superpowers/specs/2026-11-20-cpu-sleep-recording-design.md`)에서 폰은 5초마다 깨어
+걸음 센서 FIFO를 비운다. 그래서 `step_budget[os]`는 걸음이 5초 격자로 도착하고 예산 측위가 평균 약 2.5초, 최대 5초 늦는다.
+`--os-grid-ms 5000`을 주면 재생도 같은 조건으로 돈다.
+
+- OS 걸음 읽기(`os_steps.csv`)를 세션 시작부터 센 5초 격자 중 읽기 시각 이후 첫 격자 시각에 넘긴다. 정책이 보는 걸음 시각은 그대로다.
+- 감지기가 `os`면 1초 가속도 묶음 대신 격자 시각에만 감지기 시계를 넘긴다(멈춘 뒤 정지로 바뀌는 때도 폰과 같다).
+- 가속도 감지기(`adaptive`·`brajdic`)는 결과가 바뀌지 않는다.
+- 옵션을 주면 `summary.json`에 `os_grid_ms`가 남는다. 주지 않으면 이전과 같은 결과다.
+
+**적응 격자 (`--os-grid-idle-ms`, `--os-grid-idle-after-ms`).** 11/22부터 폰은 걸음 확인 간격을 바꿔 가며 깬다(걷는 동안
+5초, 새 걸음이 60초 없으면 30초 — 설계 문서 11장). `--os-grid-ms 5000 --os-grid-idle-ms 30000 --os-grid-idle-after-ms 60000`을
+주면 재생 격자도 같은 규칙으로 바뀐다.
+
+- 격자 시각 t에서 다음 격자는, t에 새 걸음을 넘겼거나 마지막 새 걸음의 시각이 t보다 60초 안쪽이면 5초 뒤, 아니면 30초 뒤다.
+  새 걸음 전에는 세션 시작 시각부터 센다(처음 60초는 5초 격자).
+- 새 걸음은 누적값이 앞 누적값보다 는 OS 읽기다. 첫 누적값은 기준일 뿐이고, 상태 읽기(walking·stopped)는 새 걸음으로 보지 않는다.
+- OS 읽기는 위와 같이 읽기 시각 이후 첫 격자 시각에 넘기고, 같은 격자 시각 안의 순서(읽기 → 만기된 깨우기 → 감지기 시계 →
+  측위 응답)도 같다.
+- 두 옵션은 양의 정수로 함께, `--os-grid-ms`와 같이만 준다(아니면 사용법 오류 64). 주면 `summary.json`에 `os_grid_idle_ms`·
+  `os_grid_idle_after_ms`가 남는다.
+- 한계: 격자는 세션 시작부터 센다. 폰은 정책·배터리 알람으로 깨도 그때부터 다음 걸음 확인을 다시 세는데, 이 어긋남은 흉내 내지
+  않는다(고정 격자도 같다).
+
 ## 결과 파일
 
 | 파일 | 내용 |
@@ -57,7 +82,7 @@ dart run footstep_core:replay --session <세션 폴더> --policy <정책 id> --o
 | `fixes.csv` | `t_ms,lat,lng,accuracy_m,steps_since_prev,state,kind` — 정책이 남긴 점. kind는 `single`(단발) 또는 `continuous`. `steps_since_prev`는 재생이 끝난 뒤 걸음 시각으로 다시 센 값(직전 측위 시각 이상 ~ 이 측위 시각 미만)이라, 연속 걸음을 확인한 뒤 소급해 센 걸음(`adaptive`)도 들어간다 |
 | `actions.csv` | `t_ms,action,args` — 정책이 낸 할 일 전부. 이미 응답을 기다리는 중이라 무시된 `request_fix`도 그대로 남으므로, 측위 요청 수는 행 수가 아니라 `summary.json`의 `fix_requests`를 쓴다 |
 | `stays.csv` | `arrive_ms,leave_ms,lat,lng,n_points` — 머문 곳. 중심은 도착~출발 사이 점의 평균, `n_points`는 그 점 수 |
-| `summary.json` | 측위 요청·성공·실패 수, 연속 측위 점 수, 추정 GPS 켜짐 시간(`gps_on_s`), 시간당 점 수, 머문 곳 설정(`stay_params`)과 개수(`stays`) |
+| `summary.json` | 측위 요청·성공·실패 수, 연속 측위 점 수, 추정 GPS 켜짐 시간(`gps_on_s`), 시간당 점 수, 머문 곳 설정(`stay_params`)과 개수(`stays`). 보폭 학습판(`stride_learn=true`)은 `policy_stats`(`stride_learned_m`: 끝날 때의 학습 보폭, `stride_samples`: 받은 표본 수)도 남긴다 |
 
 복원 경로는 이 `fixes.csv`·`stays.csv`를 서버 `POST /api/route/reconstruct`에 넣어 만든다(`docs/research/route-guide.md`).
 

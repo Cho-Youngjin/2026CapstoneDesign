@@ -60,6 +60,47 @@ runs:                       # 정책 × 설정. 목록 값은 모든 조합으�
   - policy: step_budget
     detector: os
     params: {e_m: 50, stride_m: [0.6, 0.9]}
+  # 수면 체제 D와 같은 조건: OS 걸음과 감지기 시계를 5초 격자에만 넘긴다(2026-11-20 수면 체제 설계 5장).
+  # 라벨에 ' grid=5s'가 붙어 곡선(본 실험)에는 안 들어가고 path_metrics.csv에서 실기기 D와 견준다
+  - policy: step_budget
+    detector: os
+    params: {e_m: 50}
+    os_grid_ms: 5000
+  # 개인 보폭 학습(2026-11-21 설계): 보행 예산의 보폭을 세션 안에서 배운다(재생에서만 평가, 폰 D는 고정 보폭)
+  - policy: step_budget
+    detector: os
+    params: {e_m: [25, 50, 100], stride_learn: true}
+  # 분위수 0.9판(stride 블록의 pilot 규칙이 고를 수 있는 판)과 처음 보폭을 틀리게 둔 경우(0.6·0.9)
+  - policy: step_budget
+    detector: os
+    params: {e_m: 50, stride_learn: true, stride_q: 0.9}
+  - policy: step_budget
+    detector: os
+    params: {e_m: 50, stride_learn: true, stride_m: [0.6, 0.9]}
+  # 수면 체제 D와 같은 조건(OS 걸음 5초 격자)
+  - policy: step_budget
+    detector: os
+    params: {e_m: 50, stride_learn: true}
+    os_grid_ms: 5000
+  # 수면 체제 D의 걸음 확인 적응 간격(2026-11-22, 수면 체제 설계 11장): 걷는 동안 5초, 새 걸음이 60초 없으면 30초 격자.
+  # 11/22 뒤 빌드(v3)의 실기기 D와 같은 조건이다. 라벨에 ' grid=5s/30s@60s'가 붙어 곡선에는 안 들어간다
+  - policy: step_budget
+    detector: os
+    params: {e_m: 50}
+    os_grid_ms: 5000
+    os_grid_idle_ms: 30000
+    os_grid_idle_after_ms: 60000
+  # 탈것 최소 간격(2026-11-29, 결과를 본 뒤 정한 변형): 탈것에서 D가 B의 2~2.5배를 쟀지만 도로 맞춤 시 탈것 P95가
+  # B와 비슷했다(12 대 13m). 탈것에서만 30·60초보다 빨리 재지 않게 한다. 아래 격자판은 실기기 v4 D와 같은 조건이다
+  - policy: step_budget
+    detector: os
+    params: {e_m: 50, vehicle_gap_s: [30, 60]}
+  - policy: step_budget
+    detector: os
+    params: {e_m: 50, vehicle_gap_s: 30}
+    os_grid_ms: 5000
+    os_grid_idle_ms: 30000
+    os_grid_idle_after_ms: 60000
   # 측위 지연 민감도(설계 10장 위험 4)
   - policy: step_budget
     detector: adaptive
@@ -83,13 +124,15 @@ reconstruct:                # 로컬 서버 복원(route-guide). 서버가 꺼�
     - nearest
     - osrm_match
     - osrm_match_radius
-    - hmm_steps             # β·σ 하한은 analysis.tune으로 정한 뒤 아래처럼 고정한다
-    - {name: hmm_nosteps, method: hmm_steps, hmm: {useSteps: false}}
-    # - {name: hmm_steps_tuned, method: hmm_steps, hmm: {betaM: 10, sigmaMinM: 5}}
+    # β·σ 하한은 analysis.tune(pilot 4세션, step_budget[os] e_m=50)으로 2026-11-27에 골랐다: β 50(격자 끝값), σ 하한 3.
+    # 조합 15개의 pilot P95 평균이 21.4~22.5m로 거의 같았다. 절제판(hmm_nosteps)도 같은 값을 쓴다.
+    - {name: hmm_steps, method: hmm_steps, hmm: {betaM: 50, sigmaMinM: 3}}
+    - {name: hmm_nosteps, method: hmm_steps, hmm: {betaM: 50, sigmaMinM: 3, useSteps: false}}
 
 battery:
   use: [battery]
   align_steps: true         # 전하량 계단이 바뀐 행 사이로 잰다(device-check)
+  dumps: data               # batterystats-*.txt 폴더. 수면 체제 회차는 이 이력의 전하량 갱신 시각으로 구간 전체를 잰다(analysis/gauge.py)
   current_units:            # current_ua 열의 실제 단위(기종마다 다르다). 없으면 uA
     samsung SM-S911N: mA
   package: com.travelfootsteps.app
@@ -97,18 +140,37 @@ battery:
   day: {moving_h: 3, still_h: 9}   # 하루 예상 소모(day_mah) 가정: 여행 하루 12시간 중 이동 3시간 + 머묾 9시간
 
 stats:                      # 세션 단위 짝 비교(analysis/stats.py) → results/paired_stats.csv
-  target: step_budget[os] e_m=50
+  target:                   # 제안 방식(여럿이면 방식마다 짝 비교를 낸다). 보폭 학습판은 pilot 규칙(stride 블록)으로 고른 판
+    - step_budget[os] e_m=50
+    - step_budget[os] e_m=50 stride_learn=true
   use: [eval]
   metrics: [p95_m, mean_m, gps_on_s, fixes, vehicle_p95_m, walk_p95_m, abs_dist_err_pct]
   bootstrap: 2000
   seed: 0
 
 tune:                       # `python -m analysis.tune` — pilot 세션만 쓴다
-  runs:
+  runs:                     # 2026-11-27: 배터리 실험의 제안 방식(os 감지기)으로 바꿨다(그 전은 adaptive)
     - policy: step_budget
-      detector: adaptive
+      detector: os
       params: {e_m: 50}
   betas: [2, 5, 10, 20, 50]
   sigmas: [3, 5, 10]
 
 plots: true
+
+energy:                     # 배터리 추정 모델(2026-11-21 설계). 이 블록이 없으면 돌지 않는다
+  regime: sleep             # 이 체제의 배터리 회차로만 맞춘다(깨움·수면을 섞지 않는다)
+  min_hours: 0.4            # 이보다 짧은 회차는 맞추기에서 뺀다(전하량 계단 3.7mAh 오차)
+  min_support: 2            # 항마다 그 항이 꼭 필요한 회차가 이만큼 있어야 맞춘다
+  bootstrap: 2000           # 방식별 95% 구간(회차·세션 부트스트랩)
+  seed: 0
+  plot_extra_runs:          # 본 실험이 아니어도 그림 6에 넣을 재생 이름(보폭 학습판)
+    - step_budget[os] e_m=25 stride_learn=true
+    - step_budget[os] e_m=50 stride_learn=true
+    - step_budget[os] e_m=100 stride_learn=true
+
+stride:                     # 개인 보폭 학습 평가(2026-11-21 설계 5장). 없으면 stride_runs·stride_choice를 내지 않는다
+  fixed_run: step_budget[os] e_m=50                                 # 고정 보폭판
+  learn_run: step_budget[os] e_m=50 stride_learn=true               # 학습판(분위수 0.75)
+  fallback_run: step_budget[os] e_m=50 stride_learn=true stride_q=0.9
+  max_extra_exceed: 0.05    # pilot 보행 예산 초과율이 고정판보다 이만큼 넘게 높으면 fallback_run을 고른다

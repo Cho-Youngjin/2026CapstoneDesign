@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:app/features/footsteps/recording/cpu_mode.dart';
 import 'package:app/features/footsteps/recording/policy_choice.dart';
 import 'package:app/features/footsteps/recording/recording_config.dart';
 import 'package:app/features/footsteps/recording/recording_mode.dart';
@@ -74,5 +75,61 @@ void main() {
 
     const lab = RecordingConfig(mode: RecordingMode.groundTruth, sessionDir: '/s', carryInitial: 'hand');
     expect(RecordingConfig.fromJson(lab.toJson()).trip, isNull);
+  });
+
+  test('meta.json의 cpu 블록은 설계의 키로 오가고, 예전 meta(cpu 없음)는 깨움 체제로 읽는다', () {
+    final meta = SessionMeta(
+      sessionId: '20261121-100000-policy',
+      mode: RecordingMode.policy,
+      deviceModel: 'samsung SM-S911N',
+      androidSdk: 36,
+      appVersion: '1.0.0',
+      startedAt: DateTime.utc(2026, 11, 21, 1),
+      carryInitial: 'bag',
+      policy: _choice,
+      cpu: const SessionCpu(
+        mode: CpuMode.sleep,
+        heartbeatMs: 5000,
+        idleHeartbeatMs: 30000,
+        idleAfterMs: 60000,
+        batteryIntervalMs: 30000,
+        exactAlarm: true,
+        batteryOptExempt: true,
+        stepSource: 'sensor',
+      ),
+    );
+    final json = (jsonDecode(jsonEncode(meta.toJson())) as Map).cast<String, Object?>();
+    expect(json['cpu'], {
+      'mode': 'sleep',
+      'heartbeat_ms': 5000,
+      'idle_heartbeat_ms': 30000,
+      'idle_after_ms': 60000,
+      'battery_interval_ms': 30000,
+      'exact_alarm': true,
+      'battery_opt_exempt': true,
+      'step_source': 'sensor',
+    });
+
+    final back = SessionMeta.fromJson(json);
+    expect(back.cpuMode, CpuMode.sleep);
+    expect(back.cpu?.heartbeatMs, 5000);
+    expect(back.cpu?.idleHeartbeatMs, 30000);
+    expect(back.cpu?.idleAfterMs, 60000);
+    // 적응 간격 키가 없는 11/22 전 수면 체제 meta도 읽는다(둘 다 null).
+    final beforeAdaptive = (Map<String, Object?>.of(json['cpu']! as Map<String, Object?>)
+      ..remove('idle_heartbeat_ms')
+      ..remove('idle_after_ms'));
+    final older = SessionCpu.fromJson(beforeAdaptive);
+    expect(older.heartbeatMs, 5000);
+    expect(older.idleHeartbeatMs, isNull);
+    expect(older.idleAfterMs, isNull);
+    // 오류를 더하거나 끝 시각을 적어도(copyWith) cpu는 그대로다
+    expect(back.withError(SessionError(at: DateTime.utc(2026, 11, 21, 2), source: 'wake', message: 'x')).cpu?.stepSource,
+        'sensor');
+    expect(back.copyWith(endedAt: DateTime.utc(2026, 11, 21, 3)).cpuMode, CpuMode.sleep);
+
+    final old = Map<String, Object?>.of(json)..remove('cpu');
+    expect(SessionMeta.fromJson(old).cpu, isNull);
+    expect(SessionMeta.fromJson(old).cpuMode, CpuMode.awake);
   });
 }

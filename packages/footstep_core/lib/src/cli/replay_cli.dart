@@ -15,7 +15,8 @@ import '../stays/stay_detector.dart';
 
 const _usage = '사용법: dart run footstep_core:replay --session <세션 폴더> --policy <정책 id> '
     '--out <결과 폴더> [--param k=v ...] [--detector os|brajdic|adaptive] '
-    '[--detector-param k=v ...] [--ttff 초] [--stay-param k=v ...]';
+    '[--detector-param k=v ...] [--ttff 초] [--stay-param k=v ...] [--os-grid-ms ms '
+    '[--os-grid-idle-ms ms --os-grid-idle-after-ms ms]]';
 
 /// 재생기 CLI(설계 5-4). 종료 코드는 sysexits 관례를 따른다: 0 성공, 64 사용법 오류,
 /// 65 기록 없는 세션, 66 세션 폴더 없음. 테스트가 출력을 확인할 수 있게 [out]·[err]를 받는다.
@@ -32,6 +33,11 @@ Future<int> runReplayCli(List<String> arguments, {StringSink? out, StringSink? e
     ..addOption('ttff', defaultsTo: '0', help: '측위 지연(초): 0·5·10')
     ..addMultiOption('stay-param',
         help: '머문 곳 묶기 k=v: radius_m(100), min_stay_s(600), use_still(true), still_gap_s(60)', splitCommas: false)
+    ..addOption('os-grid-ms',
+        help: 'OS 걸음 읽기와 OS 감지기 시계를 이 간격(ms)의 격자 시각에만 넘긴다(폰 수면 체제 흉내, 기본 끔)')
+    ..addOption('os-grid-idle-ms',
+        help: '적응 격자: 새 걸음이 --os-grid-idle-after-ms 동안 없으면 격자를 이 간격(ms)으로 넓힌다(--os-grid-ms와 함께)')
+    ..addOption('os-grid-idle-after-ms', help: '적응 격자: 새 걸음 없이 이만큼(ms) 지나면 쉬는 간격으로 바꾼다')
     ..addOption('out', help: '결과 폴더(fixes.csv, actions.csv, stays.csv, summary.json)');
 
   int usageError(String message) {
@@ -58,6 +64,25 @@ Future<int> runReplayCli(List<String> arguments, {StringSink? out, StringSink? e
 
   final ttffSeconds = double.tryParse(args.option('ttff')!);
   if (ttffSeconds == null || !ttffSeconds.isFinite || ttffSeconds < 0) return usageError('--ttff는 0 이상의 초여야 합니다.');
+
+  final gridText = args.option('os-grid-ms');
+  final osGridMs = gridText == null ? null : int.tryParse(gridText);
+  if (gridText != null && (osGridMs == null || osGridMs <= 0)) {
+    return usageError('--os-grid-ms는 양의 정수(ms)여야 합니다.');
+  }
+
+  final idleText = args.option('os-grid-idle-ms');
+  final idleAfterText = args.option('os-grid-idle-after-ms');
+  final osGridIdleMs = idleText == null ? null : int.tryParse(idleText);
+  final osGridIdleAfterMs = idleAfterText == null ? null : int.tryParse(idleAfterText);
+  if (idleText != null || idleAfterText != null) {
+    if (osGridMs == null || idleText == null || idleAfterText == null) {
+      return usageError('--os-grid-idle-ms와 --os-grid-idle-after-ms는 --os-grid-ms와 함께 둘 다 줘야 합니다.');
+    }
+    if (osGridIdleMs == null || osGridIdleMs <= 0 || osGridIdleAfterMs == null || osGridIdleAfterMs <= 0) {
+      return usageError('--os-grid-idle-ms·--os-grid-idle-after-ms는 양의 정수(ms)여야 합니다.');
+    }
+  }
 
   final Map<String, String> params;
   final Map<String, String> detectorParams;
@@ -91,7 +116,13 @@ Future<int> runReplayCli(List<String> arguments, {StringSink? out, StringSink? e
   final ReplayResult result;
   try {
     result = replaySession(data, policy, detector,
-        config: ReplayConfig(ttffMs: (ttffSeconds * 1000).round(), stays: stays));
+        config: ReplayConfig(
+          ttffMs: (ttffSeconds * 1000).round(),
+          stays: stays,
+          osGridMs: osGridMs,
+          osGridIdleMs: osGridIdleMs,
+          osGridIdleAfterMs: osGridIdleAfterMs,
+        ));
   } on ArgumentError catch (e) {
     stderrSink.writeln('${e.message}');
     return 65;

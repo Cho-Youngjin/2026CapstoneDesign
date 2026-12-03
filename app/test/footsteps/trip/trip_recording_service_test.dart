@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:app/features/footsteps/recording/policy_choice.dart';
 import 'package:app/features/footsteps/recording/recording_config.dart';
 import 'package:app/features/footsteps/recording/recording_controller.dart';
 import 'package:app/features/footsteps/recording/recording_mode.dart';
@@ -18,6 +19,9 @@ class FakeServiceGateway implements RecordingServiceGateway {
   int saves = 0;
   int starts = 0;
   int stops = 0;
+
+  /// start마다 받은 keepCpuAwake(깨움 체제면 true).
+  final cpuAwakeRequests = <bool>[];
 
   /// 있으면 [start]가 이 Completer가 끝날 때까지 기다린다 — 시작 사이에 다른 시작이 끼어드는 경쟁을 재현한다.
   Completer<void>? startGate;
@@ -39,11 +43,13 @@ class FakeServiceGateway implements RecordingServiceGateway {
     required String notificationTitle,
     required String notificationText,
     required Function callback,
+    required bool keepCpuAwake,
     List<NotificationButton>? notificationButtons,
   }) async {
     await startGate?.future;
     if (running) return ServiceRequestFailure(error: ServiceAlreadyStartedException());
     starts++;
+    cpuAwakeRequests.add(keepCpuAwake);
     running = true;
     return const ServiceRequestSuccess();
   }
@@ -203,5 +209,27 @@ void main() {
     await tripService().stop();
 
     expect(gateway.stops, 0);
+  });
+
+  group('기록 서비스의 CPU 체제(2026-11-20 수면 체제 설계)', () {
+    test('여행 기록은 깨움 체제로 켠다(기록 내내 부분 wakelock)', () async {
+      await tripService().start(trip);
+      expect(gateway.cpuAwakeRequests, [true]);
+    });
+
+    test('실험 화면: 정답 기록·가속도 감지기 정책은 깨움, 가속도를 쓰지 않는 정책은 수면 체제로 켠다', () async {
+      Future<bool> startOnce(RecordingMode mode, [PolicyChoice? policy]) async {
+        await lab().start(mode: mode, carryInitial: 'hand', policy: policy);
+        await lab().stop();
+        return gateway.cpuAwakeRequests.last;
+      }
+
+      expect(await startOnce(RecordingMode.groundTruth), isTrue);
+      expect(await startOnce(RecordingMode.policy, const PolicyChoice(policyId: 'step_budget', detectorId: 'adaptive')),
+          isTrue);
+      expect(await startOnce(RecordingMode.policy, const PolicyChoice(policyId: 'step_budget', detectorId: 'os')),
+          isFalse);
+      expect(await startOnce(RecordingMode.policy, const PolicyChoice(policyId: 'hourly', detectorId: 'os')), isFalse);
+    });
   });
 }

@@ -62,6 +62,8 @@ class ForegroundTripRecordingService implements TripRecordingService {
         final result = await _service.start(
           notificationTitle: '${trip.countryNameKo} 여행 발걸음 기록 중',
           notificationText: '귀국 다음 날 0시에 스스로 꺼져요 · 여행 상세에서 일시정지할 수 있어요',
+          // 여행 기록은 가속도 감지기(adaptive)를 써서 깨움 체제다(2026-11-20 수면 체제 설계 2장).
+          keepCpuAwake: true,
           callback: tripRecordingStartCallback,
         );
         if (result is ServiceRequestFailure) {

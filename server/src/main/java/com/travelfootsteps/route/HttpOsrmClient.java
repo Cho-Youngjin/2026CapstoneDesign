@@ -2,6 +2,7 @@ package com.travelfootsteps.route;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
@@ -31,8 +32,8 @@ import java.util.stream.Stream;
 public class HttpOsrmClient implements OsrmClient {
 
     // 한 요청에 OSRM /route를 최대 8번 보내므로(OverseasWalkService) 한 호출이 오래 걸리면
-    // 앱 쪽 10초 타임아웃을 금방 넘긴다. 호출당 5초로 끊는다(mock 서버와 같은 값).
-    private static final Duration TIMEOUT = Duration.ofSeconds(5);
+    // 앱 쪽 10초 타임아웃을 금방 넘긴다. 그래서 기본은 호출당 5초로 끊는다(mock 서버와 같은 값).
+    // 연구 분석을 로컬에서 돌릴 때는 /match 한 번이 5초를 넘길 수 있어 osrm.timeout-seconds로 늘린다.
     // OSRM /match는 좌표가 너무 많으면 거부한다. mock 서버와 같은 상한.
     private static final int MAX_MATCH_POINTS = 100;
     // 점마다 도로를 찾는 반경(m). OSRM 기본값(약 5m)에서는 도로에서 조금만 벗어난 점이 하나만 있어도
@@ -56,9 +57,13 @@ public class HttpOsrmClient implements OsrmClient {
 
     // 스프링이 주입하는 RestClient.Builder는 호출마다 새로 만들어지는 prototype이라 여기서
     // requestFactory를 바꿔도 다른 클라이언트에 영향이 없다.
+    // @Value는 application.yml(또는 환경변수)의 값을 생성자 인자로 넣어 주는 스프링 애너테이션이다.
+    // "${osrm.timeout-seconds:5}"는 그 키가 없으면 5를 쓴다는 뜻이라, 설정을 안 건드린 운영 서버는 예전과 같다.
     @Autowired
-    public HttpOsrmClient(RestClient.Builder builder, OsrmProperties properties) {
-        this(builder.requestFactory(timeoutFactory()).build(), properties);
+    public HttpOsrmClient(RestClient.Builder builder, OsrmProperties properties,
+                          @Value("${osrm.timeout-seconds:5}") long timeoutSeconds) {
+        this(builder.requestFactory(timeoutFactory(Duration.ofSeconds(Math.max(1, timeoutSeconds)))).build(),
+                properties);
     }
 
     // 테스트가 MockRestServiceServer에 묶은 RestClient를 직접 넘기기 위한 생성자.
@@ -72,10 +77,10 @@ public class HttpOsrmClient implements OsrmClient {
         this.nowMs = nowMs;
     }
 
-    private static SimpleClientHttpRequestFactory timeoutFactory() {
+    private static SimpleClientHttpRequestFactory timeoutFactory(Duration timeout) {
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(TIMEOUT);
-        factory.setReadTimeout(TIMEOUT);
+        factory.setConnectTimeout(timeout);
+        factory.setReadTimeout(timeout);
         return factory;
     }
 

@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart' show mapEquals;
+import 'package:footstep_core/footstep_core.dart' show qTables;
 
 /// 정책 실행 모드에서 고른 정책·걸음 감지기와 파라미터. 파라미터는 문자열 k=v 그대로 두고, 해석은
 /// footstep_core의 정책·감지기 목록(createPolicy·createDetector)이 맡는다 — 재생기와 같은 이름·검사를 쓴다.
@@ -63,11 +64,19 @@ class PolicySensorNeeds {
   /// 걸음 정보를 쓰는 정책만 걸음 감지기의 센서를 켠다 — OS 센서판이면 걸음 센서, 가속도판(brajdic·adaptive)이면
   /// 가속도. 활동 인식은 그것을 쓰는 activity_gated만 켠다.
   factory PolicySensorNeeds.of(PolicyChoice choice) {
-    final usesSteps = stepPolicyIds.contains(choice.policyId);
+    final usesSteps = stepPolicyIds.contains(choice.policyId) || _qTableUsesSteps(choice);
     return PolicySensorNeeds(
       accel: usesSteps && choice.detectorId != 'os',
       osSteps: usesSteps && choice.detectorId == 'os',
       activity: choice.policyId == 'activity_gated',
     );
+  }
+
+  /// Q 표 정책(q_table)은 표의 보폭 변형이 none이 아니면 걸음을 쓴다. 배터리 부족 표(table_low)는 기본 표와 변형이
+  /// 같아야 하므로(QTablePolicy 생성자) 기본 표만 본다. 모르는 표 이름은 정책을 만들 때 거절된다.
+  static bool _qTableUsesSteps(PolicyChoice choice) {
+    if (choice.policyId != 'q_table') return false;
+    final variant = qTables[choice.policyParams['table']]?.variant;
+    return variant != null && variant != 'none';
   }
 }

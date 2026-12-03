@@ -24,6 +24,8 @@ cd server
 OSRM_BASE_URL=http://localhost:5001 SPRING_PROFILES_ACTIVE=local SERVER_PORT=9090 ./gradlew bootRun
 ```
 
+분석(R6)을 돌릴 때는 `OSRM_TIMEOUT_SECONDS=60`도 준다. 서버는 OSRM 호출 하나를 기본 5초만 기다리고, 넘기면 차단기가 30초 동안 모든 호출을 직선(fallback)으로 채운다. 2026-11-27 첫 전체 복원에서 `/match` 4번이 5~43초 걸려, 그 뒤 30초씩 지나간 재생 942개가 통째로 '모든 구간이 직선 대체'로 빠졌다. 분석 쪽 서버 주소는 환경변수 `TF_SERVER_URL`로 바꾼다(예: `http://localhost:18090`).
+
 이 PC는 Windows가 포트 범위를 예약해 8080을 못 쓸 때가 있다. `netsh interface ipv4 show excludedportrange protocol=tcp`로 비어 있는 포트를 골라 `SERVER_PORT`에 넣는다.
 
 ## 3. 호출하기

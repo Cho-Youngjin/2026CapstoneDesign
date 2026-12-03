@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:footstep_core/footstep_core.dart';
 import 'package:test/test.dart';
 
@@ -98,6 +100,59 @@ void main() {
       'suppress_still': true,
       'vehicle_probe': true,
       'first_check_s': 60,
+    });
+  });
+
+  group('탈것 최소 간격(vehicle_gap_s, 2026-11-29)', () {
+    // inVehicle()과 같은 길로 탈것이 되게 하고, 탈것이 된 측위(64초)를 받고 낸 할 일을 돌려준다.
+    (StepBudgetPolicy, Fix, List<PolicyAction>) becomeVehicle(StepBudgetPolicy p) {
+      final (_, f0) = started(p);
+      p.onEvent(step(2000, StepState.otherMotion), at(2000, f0));
+      p.onEvent(wake(32000, 'probe1#1'), at(32000, f0));
+      final probe1 = fixAt(33000);
+      p.onEvent(ok(probe1), at(33000, probe1));
+      p.onEvent(wake(63000, 'probe2#2'), at(63000, probe1));
+      final probe2 = fixAt(64000, dLat: 0.003);
+      return (p, probe2, p.onEvent(ok(probe2), at(64000, probe2)));
+    }
+
+    test('켜면 time_speed 규칙이 더 일찍 깨우려 해도 탈것에서는 그 간격보다 빨리 재지 않는다', () {
+      // 약 334m / 31초 ≈ 10.8m/s: 끄면 (50 − 5) / 10.8 ≈ 4.2초 → 최소 5초 뒤(69초)다.
+      final (_, _, off) = becomeVehicle(StepBudgetPolicy(firstCheckMs: fiveMin));
+      expect(off, [const WakeAt(tMs: 69000, tag: 'vehicle#3')]);
+
+      final (p, v, on) = becomeVehicle(StepBudgetPolicy(firstCheckMs: fiveMin, vehicleGapMs: 30000));
+      expect(on, [const WakeAt(tMs: 94000, tag: 'vehicle#3')]);
+      expect(p.stateLabel, 'vehicle');
+      expect(p.params['vehicle_gap_s'], 30);
+
+      // 시속 약 40km로 계속 달리는 동안에도 측위 사이는 30초 이상이다.
+      final (times, _) = ride(p, v, on.single as WakeAt, place: (t) => 0.003 + 0.0001 * (t - 64000) / 1000, maxFixes: 6);
+      expect(times, hasLength(6));
+      for (var i = 1; i < times.length; i++) {
+        expect(times[i] - times[i - 1], greaterThanOrEqualTo(30000));
+      }
+    });
+
+    test('걷기·정지 규칙은 바꾸지 않는다: 켠 정책과 끈 정책이 같은 할 일을 낸다', () {
+      List<List<PolicyAction>> walkThenStay(StepBudgetPolicy p) {
+        final (_, f0) = started(p);
+        final f1 = fixAt(32000, dLat: 0.0004);
+        final f2 = fixAt(71000, dLat: 0.0004);
+        return [
+          p.onEvent(step(2000, StepState.walking), at(2000, f0)),
+          p.onEvent(step(31000, StepState.walking, 61), at(31000, f0)),
+          p.onEvent(ok(f1), at(32000, f1)),
+          p.onEvent(step(40000, StepState.still), at(40000, f1)),
+          p.onEvent(wake(70000, 'stay#1'), at(70000, f1)),
+          p.onEvent(ok(f2), at(71000, f2)),
+        ];
+      }
+
+      final off = walkThenStay(StepBudgetPolicy(firstCheckMs: fiveMin));
+      expect(off[1], [const RequestFix()]);
+      expect(off[3], [const WakeAt(tMs: 70000, tag: 'stay#1')]);
+      expect(walkThenStay(StepBudgetPolicy(firstCheckMs: fiveMin, vehicleGapMs: 30000)), off);
     });
   });
 
@@ -791,6 +846,137 @@ void main() {
       p.onEvent(const Wakeup(tMs: 110000, tag: 'stay#4'), at(110000, c1));
       final s1 = fixAt(111000);
       expect(p.onEvent(ok(s1), at(111000, s1)), [const WakeAt(tMs: 141000, tag: 'check#5')]);
+    });
+  });
+
+  group('보폭 학습(stride_learn)', () {
+    /// 위도 1°의 길이(m). 같은 경도에서 haversine 거리는 이 값 × 위도 차다.
+    const mPerDeg = 6371008.8 * math.pi / 180;
+
+    /// 북쪽으로 [legM]m씩 [steps]걸음마다 예산 측위를 받는 보행 구간 [legs]개(구간마다 61초). [stillInside]면 구간
+    /// 중간에 감지기 정지가 한 번 끼어 그 구간은 '줄곧 보행'이 아니다. [failedLegs]에 든 구간(0부터)은 첫 측위가
+    /// 실패해 30초 뒤 다시 시도한 응답을 받는다(걸음은 그대로 이어진다). 마지막 측위를 돌려준다.
+    Fix walkLegs(StepBudgetPolicy p, Fix from, int legs,
+        {double legM = 48, int steps = 80, bool stillInside = false, Set<int> failedLegs = const {}}) {
+      var last = from;
+      for (var k = 0; k < legs; k++) {
+        final t = last.tMs + 60000;
+        if (stillInside) {
+          p.onEvent(step(t - 30000, StepState.still), at(t - 30000, last));
+          p.onEvent(step(t - 20000, StepState.walking), at(t - 20000, last));
+        }
+        expect(p.onEvent(step(t, StepState.walking, steps), at(t, last)), [const RequestFix()]);
+        var fixMs = t + 1000;
+        if (failedLegs.contains(k)) {
+          final retry = p.onEvent(failed(t + 1000), at(t + 1000, last)).single as WakeAt;
+          expect(p.onEvent(wake(retry.tMs, retry.tag), at(retry.tMs, last)), [const RequestFix()]);
+          fixMs = retry.tMs + 1000;
+        }
+        final f = fixAt(fixMs, dLat: (last.lat - 37.5) + legM / mPerDeg);
+        p.onEvent(ok(f), at(fixMs, f));
+        last = f;
+      }
+      return last;
+    }
+
+    /// 보행 중 [steps]걸음 뒤의 예산 측위로, 마지막 측위에서 북쪽 [distM]m 떨어진 위치를 받는다(61초 뒤). 새 측위와
+    /// 그 응답에 낸 할 일을 돌려준다.
+    (Fix, List<PolicyAction>) legTo(StepBudgetPolicy p, Fix last, double distM, int steps) {
+      final t = last.tMs + 60000;
+      expect(p.onEvent(step(t, StepState.walking, steps), at(t, last)), [const RequestFix()]);
+      final f = fixAt(t + 1000, dLat: (last.lat - 37.5) + distM / mPerDeg);
+      return (f, p.onEvent(ok(f), at(t + 1000, f)));
+    }
+
+    test('끄면 파라미터·통계가 이전과 같고, 켜면 stride_learn·stride_q를 남긴다', () {
+      expect(StepBudgetPolicy().stats, isEmpty);
+      final p = StepBudgetPolicy(strideLearn: true, strideQuantile: 0.9);
+      expect(p.params['stride_learn'], true);
+      expect(p.params['stride_q'], 0.9);
+      expect(p.stats, {'stride_learned_m': 0.75, 'stride_samples': 0});
+    });
+
+    test('줄곧 걸은 곧은 구간에서 보폭을 배워 보행 예산에 쓴다(0.6m면 76걸음째에 잰다)', () {
+      final (p, f0) = started(StepBudgetPolicy(firstCheckMs: fiveMin, strideLearn: true));
+      p.onEvent(step(2000, StepState.walking), at(2000, f0));
+      // 첫 구간은 시작 측위(상태 모름)부터라 표본이 아니고, 그 뒤 두 구간(96m·160걸음)마다 0.6m 표본 하나
+      final last = walkLegs(p, f0, 7);
+      expect(p.stats['stride_samples'], 3);
+      expect(p.stats['stride_learned_m'] as double, closeTo(0.6, 1e-9));
+      final t = last.tMs + 60000;
+      // 5 + 74 × 0.6 = 49.4 ≤ 50 — 고정 0.75m였다면 61걸음에 쟀다
+      expect(p.onEvent(step(t, StepState.walking, 74), at(t, last)), isEmpty);
+      expect(p.onEvent(step(t + 1000, StepState.walking, 76), at(t + 1000, last)), [const RequestFix()]);
+    });
+
+    test('구간 중간에 멈췄으면 표본으로 쓰지 않아 고정 보폭 그대로다', () {
+      final (p, f0) = started(StepBudgetPolicy(firstCheckMs: fiveMin, strideLearn: true));
+      p.onEvent(step(2000, StepState.walking), at(2000, f0));
+      final last = walkLegs(p, f0, 7, stillInside: true);
+      expect(p.stats['stride_samples'], 0);
+      final t = last.tMs + 60000;
+      expect(p.onEvent(step(t, StepState.walking, 61), at(t, last)), [const RequestFix()]); // 5 + 61 × 0.75 > 50
+    });
+
+    test('다시 시작하면 배운 보폭을 지운다', () {
+      final (p, f0) = started(StepBudgetPolicy(firstCheckMs: fiveMin, strideLearn: true));
+      p.onEvent(step(2000, StepState.walking), at(2000, f0));
+      walkLegs(p, f0, 7);
+      p.onStart(at(900000));
+      expect(p.stats, {'stride_learned_m': 0.75, 'stride_samples': 0});
+    });
+
+    test('걸음으로 설명되지 않는 이동(탈것) 판정은 배운 보폭이 아니라 고정 보폭을 쓴다', () {
+      final (p, f0) = started(StepBudgetPolicy(firstCheckMs: fiveMin, strideLearn: true));
+      p.onEvent(step(2000, StepState.walking), at(2000, f0));
+      final last = walkLegs(p, f0, 7);
+      expect(p.stats['stride_learned_m'] as double, closeTo(0.6, 1e-9));
+      // 80걸음에 105m: 배운 0.6m로 셈하면 105 - 48 = 57 > E(50)이라 탈것이지만, 고정 0.75m로는 105 - 60 = 45라 걸음으로
+      // 설명된다. 예산 규칙 하나만 학습이 바꾼다 — 탈것 판정까지 따라가면 이 걸음이 탈것으로 바뀐다.
+      final (_, actions) = legTo(p, last, 105, 80);
+      expect(actions, isEmpty);
+      expect(p.stateLabel, 'walking');
+    });
+
+    test('측위가 한 번 실패해도 보행 구간은 이어진다 — 실패는 표본을 끊지 않는다', () {
+      final (p, f0) = started(StepBudgetPolicy(firstCheckMs: fiveMin, strideLearn: true));
+      p.onEvent(step(2000, StepState.walking), at(2000, f0));
+      // 넷째 구간의 첫 측위가 실패해 30초 뒤 다시 잰다. 끊겼다면 그 측위에서 사슬을 다시 시작해 표본이 둘로 준다.
+      walkLegs(p, f0, 7, failedLegs: {3});
+      expect(p.stats['stride_samples'], 3);
+      expect(p.stats['stride_learned_m'] as double, closeTo(0.6, 1e-9));
+    });
+
+    test('측위로 탈것이 되면 그 구간은 줄곧 보행이 아니다 — 다시 걸어도 탈것 측위에서 사슬을 잇지 않는다', () {
+      final (p, f0) = started(StepBudgetPolicy(firstCheckMs: fiveMin, strideLearn: true));
+      p.onEvent(step(2000, StepState.walking), at(2000, f0));
+      final last = walkLegs(p, f0, 7);
+      expect(p.stats['stride_samples'], 3);
+      // 80걸음에 150m: 150 - 60 = 90 > E(50) — 걸음 없이 자리를 옮겼다. 학습기는 이 구간을 보행으로 받지 않는다.
+      final (jump, _) = legTo(p, last, 150, 80);
+      expect(p.stateLabel, 'vehicle');
+      // 감지기가 보행으로 돌아와 100m·150걸음 뒤 측위를 받는다. 탈것 구간을 '줄곧 보행'으로 이었다면 마지막 좋은 측위부터
+      // 250m·230걸음(1.09m)이 표본으로 나왔을 것이다 — 이어지지 않으니 이 측위에서 새 사슬만 시작한다.
+      final t = jump.tMs + 60000;
+      expect(p.onEvent(step(t, StepState.walking, 150), at(t, jump)), [const RequestFix()]);
+      final g = fixAt(t + 1000, dLat: (jump.lat - 37.5) + 100 / mPerDeg);
+      p.onEvent(ok(g), at(t + 1000, g));
+      expect(p.stateLabel, 'walking');
+      expect(p.stats['stride_samples'], 3);
+    });
+
+    test('측위로 탈것이 되는 구간은 보폭 표본에 넣지 않는다 — 곧은 60m 뒤 112m(각 80걸음·61초)', () {
+      final (p, f0) = started(StepBudgetPolicy(firstCheckMs: fiveMin, strideLearn: true));
+      p.onEvent(step(2000, StepState.walking), at(2000, f0));
+      // 첫 구간은 시작 측위(상태 모름)부터라 사슬이 여기서 시작한다.
+      final (f1, _) = legTo(p, f0, 48, 80);
+      final (f2, _) = legTo(p, f1, 60, 80); // 60 - 80 × 0.75 = 0 ≤ E: 걸음으로 설명된다
+      // 112 - 60 = 52 > E(50): 탈것이다. 이 측위를 받기 전에 학습기에 넘기면 사슬(172m·160걸음·곧음 1·시속 5km)이
+      // 모든 거름을 지나 1.075m 표본이 된다 — 탈것으로 옮긴 거리가 걷는 보폭에 섞인다.
+      final (_, actions) = legTo(p, f2, 112, 80);
+      expect(actions.single, isA<WakeAt>().having((w) => w.tag, 'tag', startsWith('vehicle#')));
+      expect(p.stateLabel, 'vehicle');
+      expect(p.stats['stride_samples'], 0);
     });
   });
 }

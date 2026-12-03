@@ -1,0 +1,60 @@
+# 표 고정 뒤 받은 정답 기록(use: holdout)의 사전 고정 평가(docs/research/q-table-freeze.md '새 정답 기록 평가 방법').
+# 정책·파라미터·지표는 고정 기록에 적은 그대로다 — 결과를 본 뒤 이 파일을 바꾸지 않는다.
+# research/에서:
+#   1) sessions.yaml에 새 기록을 `use: holdout`으로 등록(빼는 기록은 이유를 note에)
+#   2) python -m analysis.run --config experiments_holdout.yaml   (서버 18090·한국 OSRM 5001이 켜져 있어야 hybrid가 나온다)
+#   3) python -m analysis.holdout_report
+sessions: sessions.yaml
+data_dir: data/sessions
+results_dir: results/holdout
+footstep_core: ../packages/footstep_core
+
+use: [holdout]
+ttff: 0
+
+truth:
+  max_accuracy_m: 20
+  min_hop_m: 10
+
+stays:
+  min_truth_stay_s: 600
+  min_overlap: 0.5
+  max_distance_m: 100
+
+runs:
+  - policy: fixed_30s                       # B
+  - policy: step_budget                     # D
+    detector: os
+    params: {e_m: 50}
+  - policy: step_budget                     # 새 D
+    detector: os
+    params: {e_m: 50, vehicle_gap_s: 30}
+  - policy: q_table                         # 고정 표(2026-12-02 00:20)
+    detector: os
+    params: {table: fixed_since_sq_retry_l0.7_e5}
+
+step_detectors: []
+
+local_straight: true
+
+reconstruct:
+  enabled: true
+  server_url: http://localhost:18090
+  token: dev-fake-token
+  timeout_s: 120
+  skip_all_fallback: true
+  methods:
+    - {name: hybrid, method: hybrid, hmm: {betaM: 50, sigmaMinM: 3}}
+
+battery:
+  use: []
+
+stats:
+  target:
+    - q_table[os] table=fixed_since_sq_retry_l0.7_e5
+  use: [holdout]
+  metrics: [p95_m, mean_m, gps_on_s, fixes, vehicle_p95_m, walk_p95_m]
+  bootstrap: 2000
+  seed: 0
+
+plots: false

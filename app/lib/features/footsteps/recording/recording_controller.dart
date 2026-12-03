@@ -6,6 +6,7 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'cpu_mode.dart';
 import 'mark.dart';
 import 'policy_choice.dart';
 import 'recorder_status.dart';
@@ -47,10 +48,12 @@ abstract interface class RecordingServiceGateway {
   Future<void> saveConfig(String json);
 
   /// 알림 채널을 맞춘 뒤 위치 포그라운드 서비스를 켠다. 이미 돌고 있으면 플러그인이 실패 결과를 돌려준다.
+  /// [keepCpuAwake]면 기록 내내 부분 wakelock을 잡는다(깨움 체제). 수면 체제는 잡지 않는다(2026-11-20 수면 체제 설계).
   Future<ServiceRequestResult> start({
     required String notificationTitle,
     required String notificationText,
     required Function callback,
+    required bool keepCpuAwake,
     List<NotificationButton>? notificationButtons,
   });
 
@@ -75,9 +78,10 @@ class PluginRecordingServiceGateway implements RecordingServiceGateway {
     required String notificationTitle,
     required String notificationText,
     required Function callback,
+    required bool keepCpuAwake,
     List<NotificationButton>? notificationButtons,
   }) {
-    initRecordingService();
+    initRecordingService(keepCpuAwake: keepCpuAwake);
     return FlutterForegroundTask.startService(
       serviceId: recordingServiceId,
       serviceTypes: [ForegroundServiceTypes.location],
@@ -111,9 +115,11 @@ Future<T> runRecordingStartExclusively<T>(Future<T> Function() action) {
   return result;
 }
 
-/// 기록 서비스의 알림 채널·반복 주기를 정한다. 실험 화면(ForegroundRecordingController)과 여행 기록
-/// (ForegroundTripRecordingService)이 서비스를 켜기 전에 똑같이 부른다.
-void initRecordingService() {
+/// 기록 서비스의 알림 채널·반복 주기·wakelock을 정한다. 실험 화면(ForegroundRecordingController)과 여행 기록
+/// (ForegroundTripRecordingService)이 서비스를 켜기 전에 부른다. [keepCpuAwake]면 기록 내내 부분 wakelock을 잡는다
+/// (깨움 체제: 정답 기록·가속도 감지기 정책·여행 기록). 수면 체제는 잡지 않고, 정확 알람과 짧은 wakelock으로 필요할
+/// 때만 깬다 — 이때 5초 repeat는 CPU가 깨어 있을 때만 온다(2026-11-20 수면 체제 설계).
+void initRecordingService({required bool keepCpuAwake}) {
   FlutterForegroundTask.init(
     androidNotificationOptions: AndroidNotificationOptions(
       channelId: 'footstep_recording',
@@ -124,11 +130,11 @@ void initRecordingService() {
     iosNotificationOptions: const IOSNotificationOptions(),
     foregroundTaskOptions: ForegroundTaskOptions(
       // 5초마다 디스크에 쓰고 화면에 상태를 보낸다(설계 4-2). 여행 기록은 이 주기에 날짜를 확인한다(설계 9-2).
-      eventAction: ForegroundTaskEventAction.repeat(5000),
+      eventAction: ForegroundTaskEventAction.repeat(recordingRepeatMs),
       // 재부팅 뒤에는 다시 켜지 않는다 — 여행 기록은 다음에 앱을 열 때 다시 켜진다(설계 9-2).
       autoRunOnBoot: false,
       autoRunOnMyPackageReplaced: false,
-      allowWakeLock: true,
+      allowWakeLock: keepCpuAwake,
       allowWifiLock: false,
     ),
   );
@@ -187,6 +193,7 @@ class ForegroundRecordingController implements RecordingController {
           RecordingMode.policy => '정책 실행 모드(${policy?.policyId}) · 알림 버튼으로 도착·탑승을 표시하세요',
           RecordingMode.trip => '', // 위에서 막았다
         },
+        keepCpuAwake: cpuModeOf(config) == CpuMode.awake,
         notificationButtons: recordingNotificationButtons(FieldState()),
         callback: recordingStartCallback,
       );

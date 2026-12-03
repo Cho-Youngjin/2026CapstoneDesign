@@ -99,6 +99,78 @@ def test_run_experiment_end_to_end_with_fakes(experiment):
     assert (experiment.results_dir / "path_metrics.csv").exists()
 
 
+def test_sleep_runs_are_measured_from_the_dumps_folder(experiment):
+    # 수면 회차는 battery.dumps 폴더의 batterystats 이력(전하량 갱신 시각)으로 잰다. T0 = 2026-11-09 21:00 KST 무렵.
+    from datetime import datetime, timedelta, timezone
+    root = experiment.data_dir.parent
+    rows = [[T0, 3_700_000, -150, 88, 30, 0], [T0 + 1_800_000, 3_696_300, -150, 88, 30, 0],
+            [T0 + 3_600_000, 3_692_600, -150, 88, 30, 0]]
+    make_session(experiment.data_dir, "b1", battery=rows,
+                 meta={"mode": "policy", "cpu": {"mode": "sleep"}, "policy": {"policyId": "fixed_1m", "detectorId": "os"}})
+    kst = timezone(timedelta(hours=9))
+    lines = [f"  {datetime.fromtimestamp((T0 + k * 600_000) / 1000, kst):%m-%d %H:%M:%S}.000 090 charge={3700 - 4 * k}"
+             for k in range(7)]
+    (root / "dumps").mkdir()
+    (root / "dumps" / "batterystats-x.txt").write_text("Battery History:\n" + "\n".join(lines) + "\n", encoding="utf-8")
+    cfg = root / "experiments.yaml"
+    cfg.write_text(cfg.read_text(encoding="utf-8") + "battery: {dumps: dumps}\n", encoding="utf-8")
+    t = run_experiment(load_experiment(cfg), FakeCli(), client=None)
+    r = t["battery_runs"].iloc[0]
+    assert r["mah_source"] == "gauge" and r["hours"] == pytest.approx(1.0) and r["mah_per_h"] == pytest.approx(24.0)
+    assert t["battery_summary"]["n_gauge"].tolist() == [1]
+
+
+def test_stops_in_the_session_list_are_left_out_of_the_battery_rate(experiment):
+    from datetime import datetime, timedelta, timezone
+    M = 60_000
+    iso = lambda k: datetime.fromtimestamp((T0 + k * M) / 1000, timezone(timedelta(hours=9))).isoformat()
+    # 10분마다 10, 10, 1, 1, 10, 10 mAh. 20~40분은 중간 체류
+    charge, rows = 3_700_000, []
+    for k, used in enumerate([0, 10_000, 10_000, 1_000, 1_000, 10_000, 10_000]):
+        charge -= used
+        rows.append([T0 + k * 10 * M, charge, -150, 88, 30, 0])
+    make_session(experiment.data_dir, "b1", battery=rows,
+                 meta={"mode": "policy", "policy": {"policyId": "fixed_1m", "detectorId": "os"}})
+    exp = _rewrite_sessions(experiment, "sessions:\n  - {id: b1, use: battery, stops: [{from: '%s', to: '%s'}]}\n"
+                            % (iso(20), iso(40)))
+    r = run_experiment(exp, FakeCli(), client=None)["battery_runs"].iloc[0]
+    # 계단 맞춤: 앞 구간 10~20분, 뒤 구간 50~60분 → 20 mAh ÷ 20분
+    assert r["mah_per_h"] == pytest.approx(60.0) and r["hours"] == pytest.approx(20 / 60)
+
+
+def test_scene_runs_are_summarized_apart_from_commute_runs(experiment):
+    rows = [[T0, 3_700_000, -150, 88, 30, 0], [T0 + 1_800_000, 3_696_300, -150, 88, 30, 0],
+            [T0 + 3_600_000, 3_692_600, -150, 88, 30, 0]]
+    make_session(experiment.data_dir, "b2", battery=rows,
+                 meta={"mode": "policy", "policy": {"policyId": "fixed_1m", "detectorId": "os"}})
+    exp = _rewrite_sessions(experiment, "sessions:\n  - {id: b1, use: battery}\n  - {id: b2, use: battery, scene: home}\n")
+    t = run_experiment(exp, FakeCli(), client=None)
+    assert t["battery_runs"]["method"].tolist() == ["fixed_1m", "fixed_1m @home"]
+    assert t["battery_summary"]["method"].tolist() == ["fixed_1m", "fixed_1m @home"]
+    assert t["battery_summary"]["n"].tolist() == [1, 1]
+
+
+def test_road_truth_columns_come_from_the_matcher(experiment):
+    # 도로가 정답보다 북쪽 10m에 있다고 흉내 낸다. straight 복원(북쪽 10m 평행선)은 도로 정답과 0m가 된다.
+    def matcher(points):
+        return [dict(zip(("lat", "lng"), offset(p["lat"], p["lng"], 0, 10))) for p in points]
+
+    t = run_experiment(experiment, FakeCli(), FakeClient(), matcher=matcher)
+    p = t["path_metrics"].set_index("method")
+    assert p.loc["straight", "road_p95_m"] == pytest.approx(0.0, abs=0.01)
+    assert p.loc["local_straight", "road_p95_m"] == pytest.approx(10.0, abs=0.01)
+    assert p.loc["straight", "road_matched_share"] == pytest.approx(1.0)
+    assert (experiment.results_dir / "road_truth" / "p1.csv").exists()
+    # 도로에 못 닿으면 그 세션은 road_ 열만 비우고 건너뛴 이유를 남긴다
+    from analysis.road_truth import RoadTruthUnavailable
+
+    def down(points):
+        raise RoadTruthUnavailable("꺼짐")
+    t = run_experiment(experiment, FakeCli(), FakeClient(), force=True, matcher=down)
+    assert t["path_metrics"]["road_p95_m"].isna().all()
+    assert "road_truth" in t["skipped"]["what"].tolist()
+
+
 def test_run_without_server_reports_local_only(experiment):
     t = run_experiment(experiment, FakeCli(), client=None)
     assert t["path_metrics"]["method"].tolist() == ["local_straight"]
@@ -252,6 +324,190 @@ def test_help_mentions_cwd_relative_dirs(capsys):
         main(["--help"])
     out = " ".join(capsys.readouterr().out.split())
     assert out.count("현재 디렉터리 기준") >= 2
+
+
+class EnergyCli(FakeCli):
+    """FakeCli에 actions.csv(단발 요청 3번)와 summary.json의 시작·끝 시각을 더한다 — 배터리 추정 모델이 특징값을 센다."""
+
+    def replay(self, session_dir, spec, out, force=False):
+        super().replay(session_dir, spec, out, force)
+        write_csv(out / "actions.csv", ["t_ms", "action", "args"],
+                  [[T0 + k * 1000, "request_fix", "timeout_ms=15000"] for k in (0, 50, 99)])
+        summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+        summary.update(start_ms=T0, end_ms=T0 + 100_000)
+        (out / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
+        return out
+
+
+def _with_energy(experiment, regime):
+    """fixture에 energy 블록을 더하고, 배터리 회차 b1(30~60분을 잰다)에 단발 요청 한 번(35분)을 남긴다."""
+    cfg = experiment.base / "experiments.yaml"
+    cfg.write_text(cfg.read_text(encoding="utf-8") + f"energy: {{regime: {regime}, min_support: 1, bootstrap: 20}}\n"
+                   "stats: {target: fixed_1m, use: [pilot]}\n", encoding="utf-8")
+    b1 = experiment.data_dir / "b1"
+    write_csv(b1 / "actions.csv", ["t_ms", "action", "args"], [[T0 + 35 * 60_000, "request_fix", "timeout_ms=15000"]])
+    write_csv(b1 / "fixes.csv", ["t_ms", "lat", "lng", "accuracy_m", "steps_since_prev", "state", "kind"], [])
+    return load_experiment(cfg)
+
+
+def test_energy_tables_only_when_configured(experiment):
+    t = run_experiment(experiment, EnergyCli(), client=None)
+    assert not any(name.startswith("energy") for name in t)
+
+
+def test_energy_model_end_to_end_with_fakes(experiment):
+    exp = _with_energy(experiment, "awake")
+    t = run_experiment(exp, EnergyCli(), client=None)
+    runs = t["energy_runs"].set_index("session")
+    assert bool(runs.loc["b1", "used"]) and runs.loc["b1", "requests_per_h"] == pytest.approx(2.0)   # 1번 ÷ 0.5h
+    est = t["energy_estimates"]
+    assert est["run"].tolist() == ["fixed_1m"] and est["requests_per_h"].tolist() == [pytest.approx(108.0)]
+    # 시간당 2회 측위는 상수항에 묻히고(7.4 mAh/h), 시간당 108회인 재생은 측위 1회 비용을 몰라 추정하지 않는다
+    assert t["energy_fit"].set_index("term").loc["base", "coef"] == pytest.approx(7.4)
+    assert est["reason"].tolist() == ["unidentified:requests"]
+    assert t["energy_summary"]["status"] == "fitted" and t["energy_summary"]["n_runs"] == 1
+    assert t["energy_summary"]["condition"] == pytest.approx(1.0) and t["energy_summary"]["weak"] is False
+    write_tables(t, exp.results_dir)
+    written = json.loads((exp.results_dir / "energy_summary.json").read_text(encoding="utf-8"))
+    assert written["n_runs"] == 1 and written["at_bound"] == [] and written["weak"] is False
+    assert (exp.results_dir / "energy_policy.csv").exists()
+
+
+def test_write_tables_json_turns_nan_into_null(tmp_path):
+    write_tables({"s": {"a": float("nan"), "b": [1.5, float("inf")], "c": {"d": None}}}, tmp_path)
+    text = (tmp_path / "s.json").read_text(encoding="utf-8")
+    assert "NaN" not in text and "Infinity" not in text      # 표준 JSON만 쓴다
+    assert json.loads(text) == {"a": None, "b": [1.5, None], "c": {"d": None}}
+
+
+def test_energy_without_runs_of_the_regime_says_why(experiment):
+    from analysis.run import energy_line
+    exp = _with_energy(experiment, "sleep")
+    t = run_experiment(exp, EnergyCli(), client=None)
+    assert t["energy_summary"]["status"] == "no_runs"
+    assert t["energy_runs"]["why_not"].tolist() == ["regime:awake"]      # b1은 cpu가 없는 깨움 체제 회차다
+    assert set(t["energy_estimates"]["reason"]) == {"no_fit"}
+    assert "추정하지 않음" in energy_line(t["energy_summary"])
+
+
+def test_energy_line_warns_about_weak_identification():
+    from analysis.run import energy_line
+    base = {"status": "fitted", "regime": "sleep", "n_runs": 4, "coef": {"base": 39.8, "requests": 0.0},
+            "loo_n": 0, "loo_total": 4, "condition": 3.8, "weak": False, "at_bound": []}
+    assert "주의" not in energy_line(base)                                    # 문제가 없으면 한 줄 그대로다
+    line = energy_line({**base, "condition": 275.04, "weak": True, "at_bound": ["requests"]})
+    assert "주의" in line and "조건수 275" in line and "계수가 0에 걸린 항: requests" in line
+
+
+def test_energy_line_uses_the_model_weak_threshold(monkeypatch):
+    from analysis import energy_model
+    from analysis.run import energy_line
+    weak = {"status": "fitted", "regime": "sleep", "n_runs": 4, "coef": {"base": 39.8}, "loo_n": 0, "loo_total": 4,
+            "condition": 275.04, "weak": True, "at_bound": []}
+    assert "조건수 275 > 30" in energy_line(weak)
+    monkeypatch.setattr(energy_model, "WEAK_CONDITION", 12.0)         # 기준을 바꾸면 콘솔 문구도 따라간다
+    assert "조건수 275 > 12" in energy_line(weak)
+
+
+def test_energy_run_without_actions_is_skipped_visibly_and_keeps_its_battery_row(experiment):
+    exp = _with_energy(experiment, "awake")
+    before = run_experiment(exp, EnergyCli(), client=None)["battery_runs"].copy()
+    (exp.data_dir / "b1" / "actions.csv").unlink()
+    t = run_experiment(exp, EnergyCli(), client=None)
+    skipped = t["skipped"]
+    row = skipped[(skipped["session"] == "b1") & (skipped["what"] == "energy")]
+    assert len(row) == 1 and "actions.csv 없음" in row.iloc[0]["reason"]
+    assert t["battery_runs"].equals(before)                              # 배터리 지표 행은 그대로다
+    runs = t["energy_runs"].set_index("session")
+    assert runs.loc["b1", "why_not"] == "no_features" and not runs.loc["b1", "used"]
+    assert t["energy_summary"]["status"] == "no_runs"
+
+
+def test_replay_without_actions_keeps_an_estimate_row_with_no_features(experiment):
+    """특징값을 못 센 재생도 energy_estimates에 행이 남아 reason = no_features로 보인다(skipped.csv의 줄과 짝)."""
+    exp = _with_energy(experiment, "awake")
+    t = run_experiment(exp, FakeCli(), client=None)          # FakeCli는 actions.csv를 쓰지 않는다
+    est = t["energy_estimates"]
+    assert est["run"].tolist() == ["fixed_1m"] and est["session"].tolist() == ["p1"]
+    assert est["reason"].tolist() == ["no_features"] and est["est_mah_per_h"].isna().all()
+    assert est["requests_per_h"].isna().all()
+    skipped = t["skipped"]
+    assert skipped[skipped["what"] == "fixed_1m / energy"]["reason"].str.contains("actions.csv 없음").all()
+    assert t["energy_policy"].set_index("run").loc["fixed_1m", "interval_reason"] == "no_features"
+
+
+def test_replay_feature_error_keeps_an_estimate_row_too(experiment, monkeypatch):
+    import analysis.run as run_mod
+    exp = _with_energy(experiment, "awake")
+
+    def boom(*args, **kwargs):
+        raise ValueError("깨진 actions.csv")
+
+    monkeypatch.setattr(run_mod, "replay_features", boom)
+    t = run_experiment(exp, EnergyCli(), client=None)
+    assert t["energy_estimates"]["reason"].tolist() == ["no_features"]
+    assert t["skipped"]["reason"].str.contains("ValueError: 깨진 actions.csv").any()
+    assert t["path_metrics"]["method"].tolist() == ["local_straight"]       # 경로 지표는 그대로 낸다
+
+
+class PilotOnlyEnergyCli(EnergyCli):
+    """평가용 세션 e1의 재생에서는 actions.csv가 없다(특징값을 못 센다). 예비용 p1은 센다."""
+
+    def replay(self, session_dir, spec, out, force=False):
+        super().replay(session_dir, spec, out, force)
+        if session_dir.name == "e1":
+            (out / "actions.csv").unlink()
+        return out
+
+
+def test_missing_eval_features_do_not_switch_the_energy_scope_to_pilot(experiment):
+    """평가용 재생이 전부 특징값을 못 셌는데 행이 사라지면 policy_table이 예비용 자료로 조용히 바뀐다(그림은 평가용 오차)."""
+    make_session(experiment.data_dir, "e1", gps=[gps_row(T0 + k * 1000, k, 0) for k in range(101)])
+    experiment = _rewrite_sessions(experiment, "sessions:\n  - {id: p1, use: pilot}\n  - {id: b1, use: battery}\n"
+                                               "  - {id: e1, use: eval}\n")
+    exp = _with_energy(experiment, "awake")
+    t = run_experiment(exp, PilotOnlyEnergyCli(), client=None)
+    est = t["energy_estimates"].set_index("session")
+    assert est.loc["e1", "reason"] == "no_features" and est.loc["p1", "reason"] != "no_features"
+    pol = t["energy_policy"].set_index("run")
+    assert pol.loc["fixed_1m", "scope"] == "eval" and pol.loc["fixed_1m", "interval_reason"] == "no_features"
+
+
+def test_stride_tables_for_step_budget_runs(experiment):
+    cfg = experiment.base / "experiments.yaml"
+    text = cfg.read_text(encoding="utf-8").replace(
+        "runs:\n  - policy: fixed_1m\n",
+        "runs:\n  - policy: fixed_1m\n  - policy: step_budget\n    params: {e_m: 50, stride_learn: [false, true]}\n"
+        "  - policy: step_budget\n    params: {e_m: 50, stride_learn: true, stride_q: 0.9}\n")
+    cfg.write_text(text + "stride: {fixed_run: 'step_budget[os] e_m=50 stride_learn=false', "
+                          "learn_run: 'step_budget[os] e_m=50 stride_learn=true', "
+                          "fallback_run: 'step_budget[os] e_m=50 stride_learn=true stride_q=0.9'}\n",
+                   encoding="utf-8")
+    exp = load_experiment(cfg)
+    t = run_experiment(exp, FakeCli(), client=None)
+    s = t["stride_runs"]
+    assert s["run"].tolist() == ["step_budget[os] e_m=50 stride_learn=false", "step_budget[os] e_m=50 stride_learn=true",
+                                 "step_budget[os] e_m=50 stride_learn=true stride_q=0.9"]
+    assert s["stride_learn"].tolist() == [False, True, True] and s["pairs"].tolist() == [0, 0, 0]   # 가짜 측위는 10걸음씩
+    assert t["stride_choice"]["chosen_run"] == "step_budget[os] e_m=50 stride_learn=true"
+    write_tables(t, exp.results_dir)
+    choice = json.loads((exp.results_dir / "stride_choice.json").read_text(encoding="utf-8"))
+    assert choice["pilot_sessions"] == ["p1"] and choice["pilot_pairs_learn"] == 0
+    # 쌍이 없어 규칙이 견주지 못했다는 것과 사후 결정 밝힘이 결과 파일에 남는다
+    assert choice["decided_by"] == "no_comparison" and "모든 세션" in choice["note"]
+
+
+def test_stride_line_tells_the_rule_choice_from_the_default():
+    from analysis.run import stride_line
+    base = {"chosen_run": "learn", "reason": "학습판 초과율이 고정판보다 0.043 높다(≤ 0.05)", "pilot_pairs_fixed": 40,
+            "pilot_pairs_learn": 38}
+    rule = stride_line({**base, "decided_by": "rule"})
+    assert rule.startswith("[stride] pilot 규칙으로 고른 학습판: learn") and "0.043 높다" in rule
+    default = stride_line({**base, "decided_by": "no_comparison", "reason": "pilot 보행 예산 측위 쌍이 없어 견주지 못했다 — 기본 학습판",
+                           "pilot_pairs_fixed": 0, "pilot_pairs_learn": 12})
+    # 규칙이 골랐다고 읽히면 안 된다: 견주지 못했고 기본 학습판을 그대로 둔다는 것, 쌍 수가 보인다
+    assert "견주지 못했다" in default and "고른 것이 아니라" in default and "learn" in default
+    assert "고정판 0" in default and "학습판 12" in default and "규칙으로 고른" not in default
 
 
 def test_force_deletes_old_cache_even_when_new_response_is_all_fallback(experiment):

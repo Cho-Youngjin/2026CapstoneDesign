@@ -51,6 +51,10 @@ class ReplaySummary {
     required this.gpsOnMs,
     this.stayParams = const {},
     this.stayCount = 0,
+    this.osGridMs,
+    this.policyStats = const {},
+    this.osGridIdleMs,
+    this.osGridIdleAfterMs,
   });
 
   final String sessionId;
@@ -75,6 +79,17 @@ class ReplaySummary {
   final Map<String, Object> stayParams;
   final int stayCount;
 
+  /// 재생기 격자 옵션(ReplayConfig.osGridMs). 줄 때만 summary.json에 `os_grid_ms`로 남긴다 — 옵션 없이 돈 결과 파일은
+  /// 이전과 같다.
+  final int? osGridMs;
+
+  /// 정책이 끝날 때 알린 안쪽 값(ReportsStats, 예: 배운 보폭). 비어 있지 않을 때만 summary.json에 `policy_stats`로
+  /// 남긴다 — 이 값을 내지 않는 설정의 결과 파일은 이전과 같다.
+  final Map<String, Object> policyStats;
+  /// 적응 격자 옵션(ReplayConfig.osGridIdleMs·osGridIdleAfterMs). 줄 때만 `os_grid_idle_ms`·`os_grid_idle_after_ms`로 남긴다.
+  final int? osGridIdleMs;
+  final int? osGridIdleAfterMs;
+
   int get durationMs => endMs - startMs;
 
   int get totalFixes => fixSuccesses + continuousFixes;
@@ -88,6 +103,9 @@ class ReplaySummary {
         'detector_id': detectorId,
         'detector_params': detectorParams,
         'ttff_ms': ttffMs,
+        'os_grid_ms': ?osGridMs,
+        'os_grid_idle_ms': ?osGridIdleMs,
+        'os_grid_idle_after_ms': ?osGridIdleAfterMs,
         'start_ms': startMs,
         'end_ms': endMs,
         'duration_s': durationMs / 1000,
@@ -100,6 +118,7 @@ class ReplaySummary {
         'fixes_per_hour': fixesPerHour,
         'stay_params': stayParams,
         'stays': stayCount,
+        if (policyStats.isNotEmpty) 'policy_stats': policyStats,
       };
 }
 

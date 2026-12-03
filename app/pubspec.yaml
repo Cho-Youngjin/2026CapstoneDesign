@@ -76,6 +76,12 @@ dependencies:
   footstep_core:
     path: ../packages/footstep_core
 
+# geolocator의 Android 구현을 고친 사본으로 바꾼다 — 스트림을 듣자마자 끊으면 위치 요청이 지워지지 않고 남아, 기록
+# 서비스가 켜질 때마다 GPS를 계속 켜던 문제(packages/geolocator_android/PATCHED.md).
+dependency_overrides:
+  geolocator_android:
+    path: ../packages/geolocator_android
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

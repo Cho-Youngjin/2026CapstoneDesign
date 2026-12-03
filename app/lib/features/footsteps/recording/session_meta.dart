@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'cpu_mode.dart';
 import 'policy_choice.dart';
 import 'recording_mode.dart';
 
@@ -39,6 +40,7 @@ class SessionMeta {
     this.endedAt,
     this.note,
     this.policy,
+    this.cpu,
     this.errors = const [],
   });
 
@@ -54,7 +56,13 @@ class SessionMeta {
 
   /// 정책 실행 모드에서 고른 정책·감지기(설계 4-2의 policy). 정답 기록 모드에서는 null이다.
   final PolicyChoice? policy;
+
+  /// 기록 체제(2026-11-20 수면 체제 설계 7장). 이 필드가 생기기 전의 세션은 null이다.
+  final SessionCpu? cpu;
   final List<SessionError> errors;
+
+  /// cpu가 없는 예전 세션은 깨움 체제였다(기록 서비스가 늘 wakelock을 잡았다).
+  CpuMode get cpuMode => cpu?.mode ?? CpuMode.awake;
 
   SessionMeta copyWith({DateTime? endedAt, List<SessionError>? errors}) => SessionMeta(
         sessionId: sessionId,
@@ -67,6 +75,7 @@ class SessionMeta {
         carryInitial: carryInitial,
         note: note,
         policy: policy,
+        cpu: cpu,
         errors: errors ?? this.errors,
       );
 
@@ -83,6 +92,7 @@ class SessionMeta {
         'carryInitial': carryInitial,
         'note': note,
         'policy': policy?.toJson(),
+        'cpu': cpu?.toJson(),
         'errors': [for (final e in errors) e.toJson()],
       };
 
@@ -99,6 +109,7 @@ class SessionMeta {
         policy: json['policy'] == null
             ? null
             : PolicyChoice.fromJson((json['policy'] as Map).cast<String, Object?>()),
+        cpu: json['cpu'] == null ? null : SessionCpu.fromJson((json['cpu'] as Map).cast<String, Object?>()),
         errors: [
           for (final e in (json['errors'] as List? ?? const []))
             SessionError.fromJson((e as Map).cast<String, Object?>()),

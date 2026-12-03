@@ -4,7 +4,8 @@ import pandas as pd
 import pytest
 
 from analysis.battery import (battery_run, battery_summary, charge_rate, current_rate, exclusion_reason,
-                              gps_seconds_from_batterystats, longest_unplugged, method_label, parse_duration_ms)
+                              gps_seconds_from_batterystats, longest_unplugged, method_label, parse_duration_ms,
+                              regime)
 from conftest import T0, make_session
 
 H = 3_600_000
@@ -217,3 +218,45 @@ def test_empty_current_column_keeps_charge_rows(tmp_path):
     d = make_session(tmp_path, "nocur", battery=rows, meta={"mode": "policy", "policy": {"policyId": "fixed_1m"}})
     r = battery_run(d)
     assert r["mah_per_h"] == pytest.approx(7.4) and r["current_ma"] is None
+
+
+def test_regime_and_fallback_exclusion():
+    assert regime({}) == "awake"                       # cpu가 없는 예전 세션은 깨움 체제였다
+    assert regime({"cpu": None}) == "awake"
+    assert regime({"cpu": {"mode": "sleep"}}) == "sleep"
+    # 수면 체제에서 알람을 걸지 못해 깨움 체제로 돈 회차는 비교에서 뺀다
+    assert exclusion_reason({"errors": [{"message": "fallback awake: 알람을 걸지 못해 …"}]}) == "fallback awake"
+    assert exclusion_reason({"errors": [{"message": "missed alarm: 예약 …"}]}) is None
+
+
+def test_regime_reads_non_dict_cpu_as_awake():
+    """깨진 meta(cpu가 dict가 아님)도 배치 전체를 멈추지 않고, 없을 때처럼 깨움 체제로 읽는다."""
+    for cpu in ("sleep", ["sleep"], True, 1):
+        assert regime({"cpu": cpu}) == "awake"
+
+
+def test_battery_run_marks_regime_and_blanks_current_for_sleep(tmp_path):
+    rows = [[T0 + k * H // 2, 3_700_000 - k * 3_700, -150, 88, 30, 0] for k in range(4)]
+    policy = {"policyId": "hourly", "detectorId": "os"}
+    sleep = make_session(tmp_path, "sl", battery=rows,
+                         meta={"mode": "policy", "policy": policy, "cpu": {"mode": "sleep"}, "deviceModel": "X"})
+    awake = make_session(tmp_path, "aw", battery=rows, meta={"mode": "policy", "policy": policy, "deviceModel": "X"})
+    rs = battery_run(sleep, current_units={"X": "mA"})
+    ra = battery_run(awake, current_units={"X": "mA"})
+    assert (rs["regime"], ra["regime"]) == ("sleep", "awake")
+    # 수면 체제의 current_ua는 깨어 있는 순간에만 읽혀 실제보다 크다 → 평균을 내지 않는다
+    assert rs["current_ma"] is None and ra["current_ma"] == pytest.approx(150.0)
+    assert rs["mah_per_h"] == pytest.approx(ra["mah_per_h"])
+    assert list(rs)[:4] == ["session", "device", "method", "regime"]
+
+
+def test_battery_summary_keeps_regimes_apart_with_baseline_per_regime():
+    runs = pd.DataFrame({"method": ["hourly", "hourly", "a", "a"], "regime": ["awake", "sleep", "awake", "sleep"],
+                         "excluded": [None] * 4, "mah_per_h": [100.0, 40.0, 150.0, 60.0], "aligned": [True] * 4,
+                         "current_ma": [1.0, None, 1.0, None], "gps_s_app": [None] * 4})
+    s = battery_summary(runs, baseline="hourly").set_index(["method", "regime"])
+    assert len(s) == 4
+    assert s.loc[("a", "awake"), "net_mah_per_h"] == pytest.approx(50.0)     # 같은 체제의 기준을 뺀다
+    assert s.loc[("a", "sleep"), "net_mah_per_h"] == pytest.approx(20.0)
+    assert pd.isna(s.loc[("a", "sleep"), "current_ma_mean"])
+    assert list(battery_summary(runs).columns)[:2] == ["method", "regime"]

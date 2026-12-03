@@ -136,4 +136,81 @@ void main() {
       expect(code, 64, reason: '--detector-param $bad');
     }
   });
+
+  test('--os-grid-ms가 재생 설정과 summary.json에 들어가고, 옵션이 없으면 os_grid_ms가 없다', () async {
+    final plainDir = p.join(root.path, 'plain');
+    final gridDir = p.join(root.path, 'grid');
+    expect(
+        await runReplayCli(['--session', session.path, '--policy', 'fixed_1m', '--out', plainDir], out: out, err: err),
+        0,
+        reason: err.toString());
+    expect(
+        await runReplayCli(
+            ['--session', session.path, '--policy', 'fixed_1m', '--os-grid-ms', '5000', '--out', gridDir],
+            out: out, err: err),
+        0,
+        reason: err.toString());
+
+    Map<String, Object?> summaryOf(String dir) =>
+        jsonDecode(File(p.join(dir, 'summary.json')).readAsStringSync()) as Map<String, Object?>;
+    expect(summaryOf(plainDir).containsKey('os_grid_ms'), isFalse);
+    expect(summaryOf(gridDir)['os_grid_ms'], 5000);
+  });
+
+  test('--os-grid-ms가 양의 정수가 아니면 64를 돌려준다', () async {
+    for (final bad in ['0', '-5000', 'abc', '2.5']) {
+      final code = await runReplayCli([
+        '--session', session.path, '--policy', 'fixed_1m', '--os-grid-ms', bad, '--out', p.join(root.path, 'o'),
+      ], out: StringBuffer(), err: err);
+      expect(code, 64, reason: '--os-grid-ms $bad');
+    }
+    expect(err.toString(), contains('--os-grid-ms'));
+  });
+
+  test('step_budget --param stride_learn=true면 summary.json에 policy_stats(배운 보폭·표본 수)가 있다', () async {
+    final outDir = p.join(root.path, 'learn');
+    final code = await runReplayCli([
+      '--session', session.path, '--policy', 'step_budget', '--param', 'stride_learn=true', '--out', outDir,
+    ], out: out, err: err);
+
+    expect(code, 0, reason: err.toString());
+    final summary =
+        jsonDecode(File(p.join(outDir, 'summary.json')).readAsStringSync()) as Map<String, Object?>;
+    expect((summary['policy_params'] as Map)['stride_learn'], true);
+    expect(summary['policy_stats'], {'stride_learned_m': 0.75, 'stride_samples': 0}); // 걸음이 없는 세션
+  });
+
+  test('--os-grid-idle-ms·--os-grid-idle-after-ms가 재생 설정과 summary.json에 들어간다', () async {
+    final dir = p.join(root.path, 'adaptive');
+    expect(
+        await runReplayCli([
+          '--session', session.path, '--policy', 'fixed_1m', '--os-grid-ms', '5000', '--os-grid-idle-ms', '30000',
+          '--os-grid-idle-after-ms', '60000', '--out', dir,
+        ], out: out, err: err),
+        0,
+        reason: err.toString());
+
+    final summary = jsonDecode(File(p.join(dir, 'summary.json')).readAsStringSync()) as Map<String, Object?>;
+    expect(summary['os_grid_ms'], 5000);
+    expect(summary['os_grid_idle_ms'], 30000);
+    expect(summary['os_grid_idle_after_ms'], 60000);
+  });
+
+  test('--os-grid-idle-ms·--os-grid-idle-after-ms는 양의 정수로, 둘 다 --os-grid-ms와 함께 줘야 하며 아니면 64다', () async {
+    for (final bad in [
+      ['--os-grid-ms', '5000', '--os-grid-idle-ms', '30000'],
+      ['--os-grid-ms', '5000', '--os-grid-idle-after-ms', '60000'],
+      ['--os-grid-idle-ms', '30000', '--os-grid-idle-after-ms', '60000'],
+      ['--os-grid-ms', '5000', '--os-grid-idle-ms', '0', '--os-grid-idle-after-ms', '60000'],
+      ['--os-grid-ms', '5000', '--os-grid-idle-ms', '30000', '--os-grid-idle-after-ms', '1.5'],
+      ['--os-grid-ms', '5000', '--os-grid-idle-ms', 'abc', '--os-grid-idle-after-ms', '60000'],
+    ]) {
+      final errors = StringBuffer();
+      final code = await runReplayCli([
+        '--session', session.path, '--policy', 'fixed_1m', ...bad, '--out', p.join(root.path, 'o'),
+      ], out: StringBuffer(), err: errors);
+      expect(code, 64, reason: bad.join(' '));
+      expect(errors.toString(), contains('--os-grid-idle'), reason: bad.join(' '));
+    }
+  });
 }

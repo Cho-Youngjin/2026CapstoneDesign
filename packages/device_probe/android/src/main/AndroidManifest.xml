@@ -1,3 +1,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
   package="com.travelfootsteps.device_probe">
+
+  <!-- 수면 체제 기록(2026-11-20 설계 4-1): 짧은 부분 wakelock(footstep:*)을 잡는다. 늘 타임아웃이 있다. -->
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+  <application>
+    <!-- 정확 알람(action com.travelfootsteps.WAKE)이 부르는 수신기. 앱 밖에서 부를 수 없게 exported=false다.
+         알람의 PendingIntent는 이 클래스를 직접 가리킨다(명시적 intent). -->
+    <receiver
+      android:name="com.travelfootsteps.device_probe.WakeAlarmReceiver"
+      android:exported="false" />
+  </application>
 </manifest>

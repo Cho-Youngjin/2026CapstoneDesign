@@ -62,6 +62,32 @@ class _Scripted implements CollectionPolicy {
   }
 }
 
+/// 걸음 사건마다 (사건 시각, 처리 시각, 상태)를 모으는 시험용 정책. 처리 시각은 정책이 받은 ctx.nowMs다.
+class _StepLog implements CollectionPolicy {
+  final steps = <(int, int, StepState)>[];
+
+  @override
+  String get id => 'step_log';
+
+  @override
+  Map<String, Object> get params => const {};
+
+  @override
+  List<PolicyAction> onStart(PolicyContext ctx) => const [];
+
+  @override
+  List<PolicyAction> onEvent(PolicyEvent event, PolicyContext ctx) {
+    if (event is StepUpdate) steps.add((event.tMs, ctx.nowMs, event.state));
+    return const [];
+  }
+}
+
+/// 끝날 때 안쪽 값(ReportsStats)을 알리는 시험용 정책.
+class _WithStats extends _Scripted implements ReportsStats {
+  @override
+  Map<String, Object> get stats => const {'learned': 0.7};
+}
+
 Fix gps(int tMs, {double lat = 37.5, double lng = 127.0}) =>
     Fix(tMs: tMs, lat: lat, lng: lng, accuracyM: 5);
 
@@ -78,6 +104,12 @@ OsStepReading count(int tMs, int value) =>
     OsStepReading(tMs: tMs, kind: OsStepReading.count, value: '$value');
 
 void main() {
+  test('정책이 알린 안쪽 값(ReportsStats)은 summary.json의 policy_stats로 남고, 알리지 않으면 키가 없다', () {
+    final data = session(fixes: everySecond(0, 5000));
+    expect(replaySession(data, _WithStats(), OsStepDetector()).summary.toJson()['policy_stats'], {'learned': 0.7});
+    expect(replaySession(data, _Scripted(), OsStepDetector()).summary.toJson().containsKey('policy_stats'), isFalse);
+  });
+
   test('RequestFix는 요청 시각 이후의 첫 GPS 행을 그 행의 시각에 돌려준다', () {
     final policy = _Scripted(
       startActions: [const WakeAt(tMs: 2500, tag: 'a')],
@@ -414,6 +446,186 @@ void main() {
         expect(() => replaySession(data, _Scripted(), OsStepDetector(), config: ReplayConfig(stays: bad)),
             throwsArgumentError);
       }
+    });
+  });
+
+  group('osGridMs(폰 수면 체제 흉내)', () {
+    // 0~20초 가속도(정지 자세)와 OS 누적 걸음 읽기 셋. 격자는 5초다.
+    final data = session(
+      accel: [for (var t = 0; t <= 20000; t += 10) AccelReading(tMs: t, x: 0, y: 9.8, z: 0)],
+      osSteps: [count(0, 100), count(1200, 103), count(6100, 110)],
+    );
+
+    test('OS 걸음은 다음 격자 시각에 넘기되 이벤트 시각은 그대로이고, OS 감지기의 시계는 격자 시각에만 간다', () {
+      final policy = _StepLog();
+
+      replaySession(data, policy, OsStepDetector(), config: const ReplayConfig(osGridMs: 5000));
+
+      expect(policy.steps, [
+        (0, 0, StepState.still), // 시작 시각의 읽기는 그 시각이 곧 첫 격자다
+        (1200, 5000, StepState.walking), // 1.2초 걸음은 5초 격자에 넘긴다(정책은 걸음 시각을 본다)
+        (6100, 10000, StepState.walking),
+        (15000, 15000, StepState.still), // 마지막 걸음 4초 뒤의 첫 격자(1초 가속도 묶음이 아니라)
+      ]);
+    });
+
+    test('옵션이 없으면 OS 걸음을 읽기 시각에 넘기고 1초 가속도 묶음이 시계다(이전과 같다)', () {
+      final policy = _StepLog();
+
+      replaySession(data, policy, OsStepDetector());
+
+      expect(policy.steps, [
+        (0, 0, StepState.still),
+        (1200, 1200, StepState.walking),
+        (5990, 5990, StepState.still),
+        (6100, 6100, StepState.walking),
+        (10990, 10990, StepState.still),
+      ]);
+    });
+
+    test('가속도 감지기는 격자 옵션이 있어도 1초 묶음을 그대로 받는다(OS 읽기는 쓰지 않는다)', () {
+      final walking = SessionData(sessionId: 'walk', accel: walk(20), osSteps: [count(0, 0), count(10000, 20)]);
+      final plain = _StepLog();
+      final gridded = _StepLog();
+
+      replaySession(walking, plain, AdaptiveStepDetector());
+      replaySession(walking, gridded, AdaptiveStepDetector(), config: const ReplayConfig(osGridMs: 5000));
+
+      expect(plain.steps, isNotEmpty);
+      expect(gridded.steps, plain.steps);
+    });
+
+    test('한 격자 시각의 걸음 묶음은 다 넘긴 뒤에 그 묶음이 낸 측위의 응답을 넘긴다(폰은 깰 때 묶음을 한꺼번에 넘긴다)', () {
+      // 1초에 한 걸음씩 200초. 예산 측위는 마지막 측위 뒤 61걸음(5m + 61 × 0.75m > 50m)에서 난다. ttff 0이라 65초
+      // 격자의 묶음(61~65걸음) 중 61걸음이 낸 요청의 응답도 65초다.
+      final walking = session(
+        fixes: everySecond(0, 200000),
+        osSteps: [for (var t = 0; t <= 200000; t += 1000) count(t, t ~/ 1000)],
+      );
+
+      final result = replaySession(walking, StepBudgetPolicy(), OsStepDetector(),
+          config: const ReplayConfig(osGridMs: 5000));
+
+      // 묶음을 다 넘긴 뒤 측위하므로 다음 예산은 66걸음부터 센다: 126걸음 → 130초 격자, 191걸음 → 195초 격자.
+      // 응답이 묶음 사이에 끼면 62걸음부터 세어 125·185초가 된다.
+      expect([for (final f in result.fixes) f.tMs], [0, 65000, 130000, 195000]);
+    });
+
+    test('한 격자 시각에서는 걸음 묶음 → 만기된 깨우기 → 감지기 시계 순이다(폰 WakeCycle처럼 깨우기가 시계보다 먼저)', () {
+      // 걸음 수를 쓰지 않는 step_budget: 30초 정지 측위 뒤 60.1초에 걸음 하나. 65초 격자에 넘기면 보행으로 바뀌며
+      // 마지막 측위(30초) 기준 걷기 타이머(62.1초 → 지금으로 당겨 65초)가 걸린다. 같은 65초의 감지기 시계는 마지막
+      // 걸음 4.9초 뒤라 정지로 되돌린다 — 시계를 먼저 넘기면 타이머가 무효가 되어 65초 측위가 사라진다.
+      final data = session(
+        fixes: everySecond(0, 70000),
+        osSteps: [count(0, 100), count(60100, 101)],
+      );
+
+      final result = replaySession(data, StepBudgetPolicy(useSteps: false), OsStepDetector(),
+          config: const ReplayConfig(osGridMs: 5000));
+
+      expect([for (final f in result.fixes) f.tMs], [0, 30000, 65000]);
+    });
+
+    test('0 이하의 osGridMs는 ArgumentError다', () {
+      for (final bad in [0, -5000]) {
+        expect(() => replaySession(data, _StepLog(), OsStepDetector(), config: ReplayConfig(osGridMs: bad)),
+            throwsArgumentError,
+            reason: 'osGridMs=$bad');
+      }
+    });
+
+    test('summary.json에는 옵션을 줄 때만 os_grid_ms가 있다(기존 결과 파일은 그대로)', () {
+      expect(replaySession(data, _StepLog(), OsStepDetector()).summary.toJson().containsKey('os_grid_ms'), isFalse);
+      expect(
+          replaySession(data, _StepLog(), OsStepDetector(), config: const ReplayConfig(osGridMs: 5000))
+              .summary
+              .toJson()['os_grid_ms'],
+          5000);
+    });
+  });
+
+  group('적응 격자(osGridIdleMs·osGridIdleAfterMs, 폰 수면 체제의 걸음 확인 적응 간격)', () {
+    // 걷는 동안 5초, 새 걸음(누적값이 는 OS 읽기)이 60초 없으면 30초 격자. 0초 GPS·200초 GPS가 세션 범위를 정한다.
+    const adaptive = ReplayConfig(osGridMs: 5000, osGridIdleMs: 30000, osGridIdleAfterMs: 60000);
+    final data = session(
+      fixes: [gps(0), gps(200000)],
+      osSteps: [
+        count(10000, 100), // 첫 누적값은 기준일 뿐 걸음이 아니다
+        count(30000, 100), // 값이 늘지 않은 읽기도 걸음이 아니다
+        count(62000, 101),
+        count(64000, 102),
+        count(130000, 103),
+      ],
+    );
+
+    test('새 걸음 전에는 세션 시작부터 60초 뒤에, 그 뒤에는 마지막 새 걸음 60초 뒤에 30초 격자로 바뀌고, 새 걸음을 넘긴 격자 다음은 5초다', () {
+      final policy = _StepLog();
+
+      replaySession(data, policy, OsStepDetector(), config: adaptive);
+
+      // 격자: 0·5·…·55초(시작부터 60초 안), 60초에 쉰다 → 90초(62·64초 걸음을 넘긴다) → 95·…·120초(마지막 새 걸음 64초
+      // 뒤 60초 안), 125초에 쉰다 → 155초(130초 걸음) → 160초 ….
+      expect(policy.steps, [
+        (10000, 10000, StepState.still),
+        (62000, 90000, StepState.walking),
+        (64000, 90000, StepState.walking),
+        (90000, 90000, StepState.still), // 같은 격자의 감지기 시계(마지막 걸음 26초 뒤)
+        (130000, 155000, StepState.walking),
+        (155000, 155000, StepState.still),
+      ]);
+    });
+
+    test('쉬는 간격이 걸음 확인 간격과 같으면 고정 격자와 같은 결과다', () {
+      final fixed = _StepLog();
+      final same = _StepLog();
+
+      replaySession(data, fixed, OsStepDetector(), config: const ReplayConfig(osGridMs: 5000));
+      replaySession(data, same, OsStepDetector(),
+          config: const ReplayConfig(osGridMs: 5000, osGridIdleMs: 5000, osGridIdleAfterMs: 60000));
+
+      expect(fixed.steps, isNotEmpty);
+      expect(same.steps, fixed.steps);
+    });
+
+    test('넘긴 새 걸음이 60초보다 오래됐어도(쉬는 간격이 더 길 때) 그 격자 다음은 5초다', () {
+      final late = session(
+        fixes: [gps(0), gps(300000)],
+        osSteps: [count(0, 100), count(70000, 101), count(152000, 102)],
+      );
+      final policy = _StepLog();
+
+      replaySession(late, policy, OsStepDetector(),
+          config: const ReplayConfig(osGridMs: 5000, osGridIdleMs: 90000, osGridIdleAfterMs: 60000));
+
+      // 60초에 쉰다 → 150초에 70초 걸음(80초 전)을 넘긴다 → 155초(152초 걸음) → 마지막 새 걸음 3초 뒤라 5초 → 160초 ….
+      expect([for (final s in policy.steps) if (s.$3 == StepState.walking) (s.$1, s.$2)],
+          [(70000, 150000), (152000, 155000)]);
+    });
+
+    test('쉬는 간격·쉬기까지의 시간은 둘 다 양수로, osGridMs와 함께만 준다', () {
+      for (final bad in const [
+        ReplayConfig(osGridMs: 5000, osGridIdleMs: 30000),
+        ReplayConfig(osGridMs: 5000, osGridIdleAfterMs: 60000),
+        ReplayConfig(osGridIdleMs: 30000, osGridIdleAfterMs: 60000),
+        ReplayConfig(osGridMs: 5000, osGridIdleMs: 0, osGridIdleAfterMs: 60000),
+        ReplayConfig(osGridMs: 5000, osGridIdleMs: 30000, osGridIdleAfterMs: -1),
+      ]) {
+        expect(() => replaySession(data, _StepLog(), OsStepDetector(), config: bad), throwsArgumentError,
+            reason: 'grid=${bad.osGridMs} idle=${bad.osGridIdleMs} after=${bad.osGridIdleAfterMs}');
+      }
+    });
+
+    test('summary.json에는 옵션을 줄 때만 os_grid_idle_ms·os_grid_idle_after_ms가 있다', () {
+      final fixed = replaySession(data, _StepLog(), OsStepDetector(), config: const ReplayConfig(osGridMs: 5000))
+          .summary
+          .toJson();
+      expect(fixed.containsKey('os_grid_idle_ms'), isFalse);
+      expect(fixed.containsKey('os_grid_idle_after_ms'), isFalse);
+
+      final json = replaySession(data, _StepLog(), OsStepDetector(), config: adaptive).summary.toJson();
+      expect(json['os_grid_ms'], 5000);
+      expect(json['os_grid_idle_ms'], 30000);
+      expect(json['os_grid_idle_after_ms'], 60000);
     });
   });
 }
