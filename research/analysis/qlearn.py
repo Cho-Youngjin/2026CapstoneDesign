@@ -218,9 +218,14 @@ def data_range_ms(path: Path) -> tuple[int, int]:
     lo, hi = math.inf, -math.inf
     for name in ("gps.csv", "accel.csv", "os_steps.csv", "activity.csv", "battery.csv"):
         f = path / name
-        if not f.exists():
+        # 0바이트 파일(adb pull이 끊긴 경우)·t_ms 열이 없는 파일은 read_csv처럼 빈 기록으로 본다.
+        if not f.exists() or f.stat().st_size == 0:
             continue
-        t = pd.to_numeric(pd.read_csv(f, usecols=["t_ms"], dtype=str)["t_ms"], errors="coerce").dropna()
+        try:
+            raw = pd.read_csv(f, usecols=["t_ms"], dtype=str, on_bad_lines="skip")["t_ms"]
+        except ValueError:
+            continue
+        t = pd.to_numeric(raw, errors="coerce").dropna()
         if len(t):
             lo, hi = min(lo, float(t.min())), max(hi, float(t.max()))
     return (int(lo), int(hi)) if math.isfinite(lo) else (0, 0)
@@ -267,6 +272,8 @@ def grid_deliver_times(step_t: np.ndarray, step_inc: np.ndarray, start: float, e
 
     시작 시각부터 격자 시각을 차례로 정하며 읽기 시각 이후(같으면 그 시각) 첫 격자 시각에 넘긴다. 다음 간격은 그 격자에
     새 걸음(누적값이 는 읽기, 첫 읽기는 기준)을 넘겼거나 마지막 새 걸음이 idle_after 안쪽이면 active, 아니면 idle이다."""
+    if active <= 0 or idle <= 0 or idle_after <= 0:
+        raise ValueError(f"격자 간격은 양수여야 합니다: {active}, {idle}, {idle_after}")
     deliver = np.empty(len(step_t), dtype=float)
     n, i, t, last_step = len(step_t), 0, float(start), float(start)
     while True:
@@ -791,6 +798,8 @@ def main(argv=None):
     ap.add_argument("--append", action="store_true", help="--export 때 있는 표를 두고 새 표만 더한다")
     ap.add_argument("--eval-grids", default="", help="LOSO에서 test를 잴 걸음 확인 간격(초)들, 쉼표로. 없으면 --grid")
     args = ap.parse_args(argv)
+    if args.grid < 0 or any(int(x) < 0 for x in args.eval_grids.split(",") if x):
+        ap.error("--grid·--eval-grids는 0(격자 없음) 이상이어야 합니다")
     opts = Options(extra=tuple(x for x in args.extra.split(",") if x), reward=args.reward, cost=args.cost,
                    stride_carry=args.carry, retry=args.retry, veh_weight=args.veh_weight, grid_s=args.grid)
     if args.loso:

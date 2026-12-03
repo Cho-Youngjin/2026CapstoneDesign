@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from analysis.qlearn import (N_STATES, Options, StrideLearner, actions_for, carried_stride, export_dart,
-                             grid_deliver_times, load_sim_session, options_from_tag, run_episode, train, walk_error,
+                             data_range_ms, grid_deliver_times, load_sim_session, main, options_from_tag, run_episode, train, walk_error,
                              with_os_grid)
 from analysis.geo import offset
 from conftest import LAT0, LNG0, T0, gps_row, make_session, write_csv
@@ -268,3 +268,17 @@ def test_표_더하기는_있는_표를_그대로_두고_같은_이름은_거절
     assert text.index("'a': QTable(") < text.index("'b': QTable(") and text.rstrip().endswith("};")
     with pytest.raises(ValueError):
         export_dart([("a", "fixed", 0.7, q, o)], out, append=True)
+
+
+def test_격자_간격이_음수면_거절하고_빈_센서_파일은_빈_기록으로_본다(tmp_path):
+    with pytest.raises(ValueError):
+        grid_deliver_times(np.array([0.0]), np.array([0.0]), 0, 10_000, -5_000)
+    with pytest.raises(SystemExit):
+        main(["--loso", "--grid", "-1"])
+    gps = [gps_row(T0 + k * 1000, k, 0) for k in range(10)]
+    d = make_session(tmp_path, gps=gps, meta={"startedAt": None, "endedAt": None})
+    write_csv(d / "os_steps.csv", ["t_ms", "kind", "value"], [[T0 - 500, "count", 0]])
+    (d / "battery.csv").write_bytes(b"")                     # 0바이트
+    write_csv(d / "activity.csv", ["type"], [["STILL"]])    # t_ms 열 없음
+    assert data_range_ms(d) == (T0 - 500, T0 + 9_000)
+    assert load_sim_session(d).data_start_ms == T0 - 500

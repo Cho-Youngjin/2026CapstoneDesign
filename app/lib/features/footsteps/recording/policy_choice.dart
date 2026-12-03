@@ -27,14 +27,15 @@ class PolicyChoice {
           if (!recorderParamKeys.contains(e.key)) e.key: e.value,
       };
 
-  /// hb_s로 정한 걷는 동안 걸음 확인 간격(ms). 없으면 null(기본 간격). 1~30초 정수만 받는다 — 새 걸음이 없을 때의
+  /// hb_s로 정한 걷는 동안 걸음 확인 간격(ms). 없으면 null(기본 간격). 5~30초 정수만 받는다 — 알람 예약(planWake)이
+  /// 걸음 확인을 지금 + 5초 뒤로 미루므로 5초보다 짧으면 meta.json에 적힌 간격과 실제 간격이 달라지고, 새 걸음이 없을 때의
   /// 간격(30초)보다 길면 걷는 동안이 더 성기게 된다.
   int? get walkHeartbeatMs {
     final text = policyParams['hb_s'];
     if (text == null) return null;
     final seconds = int.tryParse(text);
-    if (seconds == null || seconds < 1 || seconds > 30) {
-      throw ArgumentError('hb_s는 1~30초 정수여야 합니다: $text');
+    if (seconds == null || seconds < 5 || seconds > 30) {
+      throw ArgumentError('hb_s는 5~30초 정수여야 합니다: $text');
     }
     return seconds * 1000;
   }
