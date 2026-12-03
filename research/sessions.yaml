@@ -243,6 +243,22 @@ sessions:
     course: 통학 오는 길 (B fixed_30s, 수면 체제 v3)
     until: '2026-12-02T17:20:13+09:00'
     note: 시작 74%. 16:01 출발, 측위로 17:20:13 집 도착(Q 회차 시작점 60m 안), 17:23 종료. 측위 요청 160회 중 42회 실패. 끝난 뒤 17:25 충전 시작, 직전 batterystats 덤프(20261202-1725)
+  # 2026-12-03 3일 계획 2일차: 밤 Q 정지, 가는 길 B, 오는 길 Q.
+  - id: 20261203-005935-policy
+    use: battery
+    scene: home
+    course: 집, 화면 꺼짐, 밤 11.2시간 정지 (Q q_table table=fixed_since_sq_retry_l0.7_e5 table_low=fixed_since_sq_retry_l1_e5, 수면 체제 v3)
+    note: 시작 90%, 끝 75%. 00:59~12:09. 측위 647회 모두 성공(57.9/h). late alarm 2번(최대 2.006초)
+  - id: 20261203-141333-policy
+    use: battery
+    course: 통학 가는 길 (B fixed_30s, 수면 체제 v3)
+    until: '2026-12-03T14:53:38+09:00'
+    note: 시작 85%. 14:13 출발, 측위로 14:53:38 학교 도착(12/2 B 회차 시작점 60m 안), 학교에서 15:52까지 켜 둠 → 도착에서 자름. 측위 요청 193회 중 27회 실패. late alarm 3번
+  - id: 20261203-205653-policy
+    use: battery
+    course: 통학 오는 길 (Q q_table table=fixed_since_sq_retry_l0.7_e5 table_low=fixed_since_sq_retry_l1_e5, 수면 체제 v3)
+    until: '2026-12-03T21:44:17+09:00'
+    note: 시작 77%. 20:56 출발, 측위로 21:44:17 집 도착(12/2 Q 회차 시작점 60m 안), 21:47 종료. 측위 요청 83회 중 9회 실패. 끝난 뒤 21:54 충전 시작, 직후 batterystats 덤프(20261203-2156)
   # 2026-11-29 외출: 45분 남짓마다 방식을 기계적으로 바꿨다(D-B-A-B-D, 충전 없이 이어서). 머묾·탈것 시각은 적지 않았다.
   # 우연히 D 두 구간은 탈것 이동(측위의 82~90%가 vehicle 상태), B·A 구간은 14:45~18:08 실내에서 GPS가 켜진 채 위치를
   # 못 잡았다(batterystats gps 켜짐 확인). 그래서 구간끼리 D 대 B를 견주면 조건이 다르다.

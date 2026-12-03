@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,11 +19,15 @@ import numpy as np
 import pandas as pd
 
 from .config import load_experiment, load_sessions
+from .energy import sensor_flags
 from .energy_gps import collect
 
 KST = timezone(timedelta(hours=9))
 MODELS = {"요청": ["requests_per_h"], "켜짐": ["requests_per_h", "gps_on_s_per_h"],
-          "켜짐+움직임": ["requests_per_h", "gps_on_s_per_h", "moving"]}
+          "켜짐+움직임": ["requests_per_h", "gps_on_s_per_h", "moving"],
+          # 걸음 센서를 켠 정책(D·Q)이 움직이는 동안: 걸음 센서 + 걷는 동안 5초마다 깨우기(수면 체제 격자)의 몫(2026-12-03)
+          "켜짐+움직임+걸음": ["requests_per_h", "gps_on_s_per_h", "moving", "steps_moving"]}
+BEST = "켜짐+움직임+걸음"
 
 
 def loo_predict(df: pd.DataFrame, cols: list[str]) -> tuple[np.ndarray, np.ndarray]:
@@ -41,13 +46,24 @@ def start_kst(session_id: str) -> datetime:
     return datetime.strptime(session_id[:15], "%Y%m%d-%H%M%S").replace(tzinfo=KST)
 
 
+def direction(session_id: str, course) -> str:
+    """방향: sessions.yaml course의 '가는 길'·'오는 길'. 적혀 있지 않으면 출발 시각(13시 전 = 가는 길)으로 어림한다
+    — 오후에 학교로 가는 날도 있어(12/3 B 14:13) 시각만으로는 틀린다."""
+    text = str(course or "")
+    for d in ("가는 길", "오는 길"):
+        if d in text:
+            return d
+    return "가는 길" if start_kst(session_id).hour < 13 else "오는 길"
+
+
 def plan_table(df: pd.DataFrame, since: str) -> pd.DataFrame:
     """3일 계획 통학 회차(집 정지·외출 제외, Q·B만)."""
     d = df[(df.session >= since.replace("-", "")) & (df.scene.isna())].copy()
     d = d[d.method.str.startswith("q_table") | d.method.str.startswith("fixed_30s")]
     d["policy"] = np.where(d.method.str.startswith("q_table"), "Q", "B")
     d["day"] = [start_kst(s).strftime("%m/%d") for s in d.session]
-    d["direction"] = ["가는 길" if start_kst(s).hour < 13 else "오는 길" for s in d.session]
+    courses = d["course"] if "course" in d else pd.Series([None] * len(d), index=d.index)
+    d["direction"] = [direction(s, c) for s, c in zip(d.session, courses)]
     return d
 
 
@@ -58,18 +74,26 @@ def main(argv=None) -> int:
     ap.add_argument("--since", default="2026-12-02")
     a = ap.parse_args(argv)
     df = collect(Path(a.config))
-    listed = {s["id"]: s for s in load_sessions(load_experiment(Path(a.config)).sessions_file)}
+    exp = load_experiment(Path(a.config))
+    listed = {s["id"]: s for s in load_sessions(exp.sessions_file)}
+
+    def os_steps(sid: str) -> float:
+        p = json.loads((exp.data_dir / sid / "meta.json").read_text(encoding="utf-8")).get("policy") or {}
+        return float(sensor_flags(str(p.get("policyId", "")), p.get("detectorId"), p.get("policyParams"))["os_steps"])
+    df["os_steps"] = df.session.map(os_steps)
     df["scene"] = df.session.map(lambda i: listed[i].get("scene"))
+    df["course"] = df.session.map(lambda i: listed[i].get("course"))
     # scene 표시가 생기기 전(11/21·11/25)의 집 정지 회차는 course가 '집,'으로 시작한다
     home = (df.scene == "home") | df.session.map(lambda i: str(listed[i].get("course") or "").startswith("집,"))
     df["moving"] = (~home).astype(float)
+    df["steps_moving"] = df.os_steps * df.moving
     print(f"수면 체제 배터리 회차 {len(df)}개")
     for name, cols in MODELS.items():
         coef, pred = loo_predict(df, cols)
         terms = ", ".join(f"{c} {v:.4f}" for c, v in zip(["기본"] + cols, coef))
         print(f"{name}: {terms} | LOO 평균 절대 오차 {np.mean(np.abs(pred - df.mah_per_h)):.1f} mAh/h")
         df[f"pred_{name}"] = pred
-    best = "켜짐+움직임"
+    best = BEST
     df["resid"] = df.mah_per_h - df[f"pred_{best}"]
     out = Path("results/energy_pairs.csv")
     df.to_csv(out, index=False)
@@ -92,7 +116,7 @@ def main(argv=None) -> int:
     for direction in piv.index:
         row = piv.loc[direction]
         if pd.notna(row.get(("mah_per_h", "Q"))) and pd.notna(row.get(("mah_per_h", "B"))):
-            print(f"Q − B ({direction}): 실측 {row[('mah_per_h', 'Q')] - row[('mah_per_h', 'B')]:+.1f}, 요청·켜짐으로 설명되는 몫 "
+            print(f"Q − B ({direction}): 실측 {row[('mah_per_h', 'Q')] - row[('mah_per_h', 'B')]:+.1f}, 모델 예상 차(요청·켜짐·걸음 센서) "
                   f"{row[(f'pred_{best}', 'Q')] - row[(f'pred_{best}', 'B')]:+.1f} mAh/h")
         else:
             print(f"Q − B ({direction}): 아직 짝 없음")
