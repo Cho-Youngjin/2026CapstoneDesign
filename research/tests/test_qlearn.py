@@ -2,9 +2,11 @@
 import math
 
 import numpy as np
+import pytest
 
 from analysis.qlearn import (N_STATES, Options, StrideLearner, actions_for, carried_stride, export_dart,
-                             load_sim_session, options_from_tag, run_episode, train, walk_error)
+                             grid_deliver_times, load_sim_session, options_from_tag, run_episode, train, walk_error,
+                             with_os_grid)
 from analysis.geo import offset
 from conftest import LAT0, LNG0, T0, gps_row, make_session, write_csv
 
@@ -220,3 +222,49 @@ def test_학습은_같은_씨앗이면_같은_표를_낸다(tmp_path):
     q1 = train([ss], "none", 0.3, epochs=3, seed=7)
     q2 = train([ss], "none", 0.3, epochs=3, seed=7)
     assert np.array_equal(q1, q2)
+
+
+def test_격자_시각은_재생기_적응_격자와_같다():
+    # 걸음이 없으면 시작 뒤 60초까지 걷는 간격, 그 뒤 30초 간격. 읽기는 그 시각 이후(같으면 그 시각) 첫 격자에 넘긴다.
+    t = np.array([0.0, 7_000.0, 95_000.0])
+    inc = np.array([0.0, 0.0, 3.0])            # 첫 읽기는 기준, 7초 읽기는 걸음 없음, 95초에 3걸음
+    d = grid_deliver_times(t, inc, 0, 200_000, 10_000)
+    # 격자: 0,10,...,60 → 60초에 마지막 새 걸음(시작)에서 60초라 30초 간격 → 90, 120 …
+    assert d.tolist() == [0.0, 10_000.0, 120_000.0]
+
+
+def test_격자에서는_걸음_예산이_그_걸음을_넘긴_격자_시각에_깨운다(tmp_path):
+    # 1초에 1걸음, 41걸음째(41초)에 예산을 넘지만 10초 격자에서는 50초 격자에 넘어가 그때 잰다.
+    gps = [gps_row(T0 + k * 1000, k * 0.75, 0) for k in range(200)]
+    steps = [[T0 + k * 1000, "count", k] for k in range(200)]
+    ss = _session(tmp_path, gps, steps=steps, end_s=60)
+    assert ss.data_start_ms == T0
+    acts = actions_for("fixed")
+    q = np.zeros((N_STATES, len(acts)))
+    a = acts.index((600, 35.0))
+    assert [int(ss.gps_t[i] - T0) for i in run_episode(ss, q, "fixed", 0.0, fixed_action=a).fixes] == [0, 41_000]
+    gs = with_os_grid(ss, 10_000)
+    assert gs.grid_ms == 10_000 and ss.deliver_t is None       # 원래 세션은 그대로
+    assert [int(gs.gps_t[i] - T0) for i in run_episode(gs, q, "fixed", 0.0, fixed_action=a).fixes] == [0, 50_000]
+    # 최근 60초 걸음은 읽기 시각으로 센다: 45초 격자 전이라도 읽은 걸음 수는 그대로
+    assert gs.cum_read_at(T0 + 45_000) == 45 and gs.cum_at(T0 + 45_000) == 40
+
+
+def test_격자_간격은_옵션_이름표에_남고_되돌릴_수_있다():
+    o = Options(extra=("since",), reward="square", retry=True, grid_s=15)
+    assert o.tag == "since+square+retry+grid15"
+    assert options_from_tag(o.tag) == o
+
+
+def test_표_더하기는_있는_표를_그대로_두고_같은_이름은_거절한다(tmp_path):
+    o = Options(extra=("since",), retry=True, grid_s=30)
+    out = tmp_path / "q_tables.dart"
+    q = np.zeros((o.n_states, len(actions_for("fixed"))))
+    export_dart([("a", "fixed", 0.7, q, o)], out)
+    before = out.read_text(encoding="utf-8")
+    export_dart([("b", "fixed", 1.0, q, o)], out, append=True)
+    text = out.read_text(encoding="utf-8")
+    assert before[before.index("  'a': QTable("):before.rindex("};")] in text
+    assert text.index("'a': QTable(") < text.index("'b': QTable(") and text.rstrip().endswith("};")
+    with pytest.raises(ValueError):
+        export_dart([("a", "fixed", 0.7, q, o)], out, append=True)
