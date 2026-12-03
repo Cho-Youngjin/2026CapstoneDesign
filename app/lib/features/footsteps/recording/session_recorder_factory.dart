@@ -37,8 +37,9 @@ Future<SessionRecorder> openSessionRecorder(
     case RecordingMode.policy:
       final choice = config.policy;
       if (choice == null) throw StateError('정책 실행 모드인데 고른 정책이 없습니다.');
-      final policy = createPolicy(choice.policyId, choice.policyParams);
+      final policy = createPolicy(choice.policyId, choice.corePolicyParams);
       final detector = createDetector(choice.detectorId, choice.detectorParams);
+      checkRecorderParams(choice);
       final needs = PolicySensorNeeds.of(choice);
       if (cpuModeOf(config) == CpuMode.sleep) {
         final problems = sleepStartProblems(await wake.capabilities(), needsSteps: needs.osSteps);
@@ -53,6 +54,7 @@ Future<SessionRecorder> openSessionRecorder(
           location: GeolocatorLocationPort(clock: clock),
           wake: wake,
           needs: needs,
+          walkHeartbeatMs: walkHeartbeatMsOf(choice),
         );
       }
       return PolicyRecorder(

@@ -55,6 +55,15 @@ void main() {
       open(const PolicyChoice(policyId: 'step_budget', detectorId: 'os', policyParams: {'e_m': 'abc'})),
       throwsArgumentError,
     );
+    // hb_s: 범위 밖이거나 걸음을 쓰지 않는 정책에 적으면 멈춘다
+    await expectLater(
+      open(const PolicyChoice(policyId: 'step_budget', detectorId: 'os', policyParams: {'hb_s': '0'})),
+      throwsArgumentError,
+    );
+    await expectLater(
+      open(const PolicyChoice(policyId: 'fixed_30s', detectorId: 'os', policyParams: {'hb_s': '10'})),
+      throwsArgumentError,
+    );
     expect(dir.listSync(), isEmpty);
   });
 

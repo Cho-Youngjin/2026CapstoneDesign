@@ -63,7 +63,7 @@ class TripRecordingTaskHandler extends TaskHandler {
           sources: PluginSensorSources(clock: utcNow),
           clock: utcNow,
           countryOf: await _loadCountryResolver(),
-          policy: createPolicy(choice.policyId, choice.policyParams),
+          policy: createPolicy(choice.policyId, choice.corePolicyParams),
           detector: createDetector(choice.detectorId, choice.detectorParams),
           location: GeolocatorLocationPort(clock: utcNow),
           scheduler: TimerWakeScheduler(clock: utcNow),

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:app/features/footsteps/recording/cpu_mode.dart' show walkHeartbeatMsOf;
 import 'package:app/features/footsteps/recording/mark.dart';
 import 'package:app/features/footsteps/recording/policy_choice.dart';
 import 'package:app/features/footsteps/recording/policy_recorder.dart';
@@ -361,11 +362,12 @@ void main() {
         files: files,
         clock: () => now,
         onError: errors.add,
-        policy: createPolicy(choice.policyId, choice.policyParams),
+        policy: createPolicy(choice.policyId, choice.corePolicyParams),
         detector: createDetector(choice.detectorId, choice.detectorParams),
         location: location,
         wake: wake,
         needs: PolicySensorNeeds.of(choice),
+        walkHeartbeatMs: walkHeartbeatMsOf(choice),
         startTimer: (_, _) => _IdleTimer(),
       );
     }
@@ -388,6 +390,12 @@ void main() {
       expect(lines('wakes.csv'), ['t_ms,reason,scheduled_ms,delay_ms,steps,oldest_step_lag_ms,held_ms']);
     });
 
+    test('hb_s를 주면 걷는 동안 걸음 확인을 그 간격으로 건다', () async {
+      final r = await sleeping(
+          const PolicyChoice(policyId: 'step_budget', detectorId: 'os', policyParams: {'e_m': '50', 'hb_s': '10'}));
+      await r.start();
+      expect(wake.log.last, 'arm:${now.millisecondsSinceEpoch + 10000}'); // 5초가 아니라 10초(위치 요청 감시 25초보다 먼저)
+    });
     test('알람의 걸음 센서 값은 이벤트 시각으로 실행기에 가고, 깰 때마다 wakes.csv에 한 줄 쓴다', () async {
       final r = await sleeping(const PolicyChoice(policyId: 'step_budget', detectorId: 'os'));
       await r.start();
