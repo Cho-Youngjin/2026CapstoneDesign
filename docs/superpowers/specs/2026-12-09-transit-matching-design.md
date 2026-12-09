@@ -14,6 +14,9 @@ Overpass에서 받은 OSM 노선(relation)에 붙였다. 지하철·버스 각 1
 
 범위 밖: 한 탈것 구간 안의 환승(지하철 환승, 버스→지하철) 분할, 노선 방향(일방) 처리, 해외 노선, 앱 화면 변경.
 
+알고 두는 한계: 앱은 하루 점을 2000개씩 잘라 따로 요청한다(`route_reconstruct_api.dart`의 `reconstructChunks`).
+탈것 구간이 조각 경계에 걸리면 두 조각으로 나뉘어 따로 매칭된다. 하루 2000점을 넘는 날만 생기므로 이번에는 고치지 않는다.
+
 ## 2. 결정 기록
 
 | 결정 | 고른 것 | 까닭 |
@@ -59,7 +62,8 @@ Overpass에서 받은 OSM 노선(relation)에 붙였다. 지하철·버스 각 1
 
 ### 4-1. 흐름
 
-1. 앱은 지금처럼 측위 점(상태 포함)을 `POST /api/route/reconstruct`로 보낸다. 앱 코드는 바뀌지 않는다.
+1. 앱은 지금처럼 측위 점(상태 포함)을 `POST /api/route/reconstruct`로 보낸다. 앱 동작은 바뀌지 않는다
+   (`route_reconstruct_api.dart`의 "서버 기본값(`osrm_match_radius`)" 주석만 `transit`으로 고친다).
 2. 방법을 보내지 않으면 `transit`이다(기존 기본값 `osrm_match_radius`는 이름으로 계속 고를 수 있다).
 3. `transit`은 구간 종류별로 다르게 잇는다.
    - 걷기: `StraightReconstructor`
@@ -69,12 +73,16 @@ Overpass에서 받은 OSM 노선(relation)에 붙였다. 지하철·버스 각 1
 ### 4-2. 탈것 구간 입력
 
 `RouteReconstructionService.reconstructRun`이 나눈 탈것 구간(`List<Waypoint>`) 하나다.
-첫 점은 탑승 직전 측위(마지막 걷기 점), 끝 점은 마지막 `vehicle` 측위다(하차 후 처음 잡힌 점은 걸음으로 설명되지 않는
-이동이라 `vehicle`이다). 가운데 점은 정확도 25m 이하만 경유 근거로 쓴다.
+첫 점은 탑승 직전 측위(마지막 걷기 점), 끝 점은 마지막 `vehicle` 측위다. Q 정책은 하차 뒤 처음 잡힌 측위도 직전 측위
+이후 걸음으로 설명되지 않는 속도가 3 m/s 이상이면 `vehicle`로 붙이므로(`QTablePolicy.vehicleSpeedMps`), 끝 점은 보통
+하차 지점 근처다.
+가운데 점은 정확도 25m 이하만 경유 근거로 쓴다.
 
 ### 4-3. 노선 고르기 (`TransitMatcher`)
 
-1. 구간 점들의 사각형을 1km 넓혀 겹치는 `transit_route`를 가져온다.
+1. 구간 점들의 사각형을 1km 넓혀 겹치는 노선을 가져온다. `TransitMatcher`는 JPA 저장소를 직접 쓰지 않고
+   `TransitRouteLookup` 인터페이스(사각형 → 노선 목록)를 쓴다. 운영 구현은 `TransitRouteRepository`를 감싼
+   `JpaTransitRouteLookup`이고, 테스트는 메모리 구현을 넣는다.
 2. 노선마다 `TransitGraph`를 만든다. 좌표를 소수 6자리로 반올림해 같은 점을 한 노드로 보고, way의 이웃 점끼리 양방향
    간선(길이 = 하버사인 거리)을 잇는다.
 3. 탑승 점·하차 점에서 가장 가까운 노드를 찾는다. 탈락 조건:
@@ -88,35 +96,44 @@ Overpass에서 받은 OSM 노선(relation)에 붙였다. 지하철·버스 각 1
 ### 4-4. 잇기 (`TransitReconstructor`)
 
 - 노선을 찾으면: `[탑승 점, 노선 경로 노드들…, 하차 점]`, `fallback=false`, `transit` 칸 채움
-- 없으면: 차도 OSRM `route`를 `[탑승 점, 가운데 좋은 측위들, 하차 점]` 경유로 부른다. 성공하면 그 선, `transit=null`
+- 없으면: 차도 OSRM을 `[탑승 점, 가운데 좋은 측위들, 하차 점]` 경유로 부른다. 성공하면 그 선, `transit=null`.
+  지금 `OsrmClient.route`는 두 점만 받고 도보 주소만 쓰므로, 경유점 목록을 받는 `carRoute(country, waypoints)`를
+  더한다(기본 구현은 빈 목록 — 기존 가짜 클라이언트가 그대로 컴파일된다).
 - 차도 주소가 없거나 실패하면: 직선, `fallback=true`
 
 ### 4-5. 오류 처리
 
 - `transit_route`가 비어 있거나 DB 조회가 실패하면 노선 단계 없이 차도로 넘어간다(예외를 밖으로 내지 않는다).
-- OSRM car 호출은 기존 `HttpOsrmClient`의 시간 제한·차단기를 그대로 쓴다.
+- OSRM car 호출은 기존 `HttpOsrmClient`의 시간 제한(`osrm.timeout-seconds`)과 주소별 차단기(전송 실패 뒤 30초 건너뜀)를
+  그대로 쓴다. 차도 주소는 도보 주소와 달라 차단기도 따로 열린다.
 
 ### 4-6. 바뀌는 코드
 
-- 새 클래스(`route` 패키지): `TransitRoute`(엔티티), `TransitRouteRepository`, `TransitGraph`, `TransitMatcher`,
-  `TransitReconstructor`, `TransitImportRunner`, `TransitInfo`(응답 칸)
+- 새 클래스(`route` 패키지): `TransitRoute`(엔티티), `TransitRouteRepository`, `TransitRouteLookup`·
+  `JpaTransitRouteLookup`, `TransitGraph`, `TransitMatcher`, `TransitReconstructor`, `TransitImportRunner`,
+  `TransitInfo`(응답 칸)
 - 수정: `ReconstructMethod`(`TRANSIT`), `RouteReconstructionService`(기본값, `methodFor`, 구간에 `transit` 칸),
-  `RouteSegment`, `OsrmClient`·`HttpOsrmClient`·`OsrmProperties`(car 주소, 경유점 route)
+  `RouteSegment`, `OsrmClient`·`HttpOsrmClient`·`OsrmProperties`(car 주소, `carRoute`)
 - `V18__transit_route.sql`, `application.yml`
+- 앱: `route_reconstruct_api.dart` 주석 한 줄
 - 서버 프로덕션 코드에는 CLAUDE.md 규칙대로 Spring 설명 주석을 단다.
 
 ## 5. 수치 재검증 (연구)
 
 - `research/analysis/reconstruct.py`는 방법 이름을 서버에 넘기므로 `transit`을 받게 한다.
-- 최종 holdout 4세션의 강화학습 모델 재생(`q_table`, `fixed_since_sq_retry_l0.7_e5`)을 `transit`과
-  `osrm_match_radius`로 복원해 `path_metrics`로 걷기·탈것 P95를 비교한다. 오차는 지금처럼 정답 경로에 대해 잰다.
+- 최종 holdout 4세션(`20261203-072017`, `20261203-130325`(버스), `20261204-090454`(지하철), `20261204-135842`)의
+  강화학습 모델 재생(`q_table-os-table=fixed_since_sq_retry_l0.7_e5-ttff0`)을 `transit`과 `osrm_match_radius`로 복원해
+  `path_metrics`로 걷기·탈것 P95를 비교한다. 오차는 지금처럼 정답 경로에 대해 잰다.
+- 세션 데이터와 재생 결과(`research/data`, `research/results`)는 git 밖이라 원래 작업 폴더에만 있다. 평가는 그 폴더의
+  재생 결과를 읽고, 이 브랜치로 띄운 로컬 서버(`transit_route` 임포트 완료, 차도 OSRM 켬)에 보낸다.
 - 발표 분석과 다른 점: 탈것 구간을 사람이 누른 표시가 아니라 모델의 `vehicle` 표시로 나눈다.
 - 결과는 `docs/research/transit-matching-results.md`에 세션별(고른 노선 mode·ref, 탈것 P95, 발표 숫자와 차이)로 남긴다.
   발표 숫자와 다르면 실제 값으로 발표 20쪽을 고친다.
 
 ## 6. 테스트
 
-서버 테스트는 실제 DB·OSRM 없이 돈다(가짜 `OsrmClient`, 메모리 저장소).
+서버 단위 테스트는 실제 DB·OSRM 없이 돈다(가짜 `OsrmClient`, 메모리 `TransitRouteLookup`). 사각형 겹침 조회 하나만
+기존 저장소 테스트(`CountryRepositoryTest`)처럼 Testcontainers PostgreSQL로 확인한다.
 
 - `TransitGraph`: 노드 합치기, 다익스트라, 끊긴 그래프
 - `TransitMatcher`: 지하철·버스 노선이 함께 있을 때 가운데 측위 유무로 맞는 쪽을 고름, 600m·150m·평균 거리 탈락, 후보 없음
