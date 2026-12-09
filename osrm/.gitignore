@@ -2,3 +2,4 @@
 data/
 data-car/
 data-transit/
+__pycache__/

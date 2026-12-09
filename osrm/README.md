@@ -85,6 +85,24 @@ docker compose up -d osrm-car   # http://localhost:5003
 `server/.env`에 `OSRM_CAR_BASE_URL=http://localhost:5003`을 넣는다. 비워 두면 차도
 단계를 건너뛰고 직선으로 채운다.
 
+## 탈것 구간용 노선 데이터
+
+탈것 구간은 OSM 노선(지하철·철도·버스 relation)을 따라 그린다. `setup.sh`가 받은 같은
+한국 PBF에서 노선을 뽑아(외부 요청 없음) 서버 DB(`transit_route`)에 넣는다.
+
+```bash
+pip install osmium                 # pyosmium, 처음 한 번
+python transit/extract_pbf.py      # data/south-korea.osm.pbf → data-transit/rail.json, bus.json (1분 안팎)
+```
+
+```powershell
+# server/에서 — PostgreSQL이 떠 있어야 한다. 가져오기가 끝나면 저절로 종료된다.
+$env:SPRING_PROFILES_ACTIVE = "local,transit-import"; .\gradlew.bat bootRun
+```
+
+PBF를 새로 받았으면 다시 뽑아 가져온다. 같은 노선(osm_id)은 덮어쓴다. 공용 Overpass 서버는
+쓰지 않는다(연속 요청을 막고, 이 저장소에서 쓰던 IP는 차단됐다).
+
 ## 실서버(Spring)에 연결할 때
 
 `server/`의 `route` 패키지(2026-10-04 이관)가 이 컨테이너를 그대로 호출한다. `server/.env`에

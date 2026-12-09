@@ -53,6 +53,11 @@ osrm:
   # 앱은 5초, 연구 분석을 로컬에서 돌릴 때만 늘린다(docs/research/route-guide.md).
   timeout-seconds: ${OSRM_TIMEOUT_SECONDS:5}
 
+# 노선 가져오기(transit-import 프로필, TransitImportRunner)가 읽는 노선 JSON(Overpass 응답 모양) 폴더.
+# osrm/transit/extract_pbf.py가 채운다. 상대 경로는 server/에서 본 것이다.
+transit:
+  import-dir: ${TRANSIT_IMPORT_DIR:../osrm/data-transit}
+
 server:
   port: 8080
 
