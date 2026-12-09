@@ -51,6 +51,20 @@ void main() {
     expect(sleepStartProblems(counterOnly, needsSteps: false), isEmpty);
   });
 
+  test('hb_s는 OS 걸음을 쓰는 정책에만 적을 수 있다', () {
+    PolicyChoice choice(String id, String detector, [Map<String, String> extra = const {}]) =>
+        PolicyChoice(policyId: id, detectorId: detector, policyParams: {...extra, 'hb_s': '10'});
+
+    expect(() => checkRecorderParams(choice('step_budget', 'os')), returnsNormally);
+    expect(() => checkRecorderParams(choice('q_table', 'os', {'table': 'fixed_since_sq_retry_l0.7_e5'})),
+        returnsNormally);
+    expect(() => checkRecorderParams(choice('fixed_30s', 'os')), throwsArgumentError); // 걸음을 쓰지 않는다
+    expect(() => checkRecorderParams(choice('step_budget', 'adaptive')), throwsArgumentError); // 깨움 체제
+    expect(() => checkRecorderParams(choice('q_table', 'os', {'table': 'none_l1'})), throwsArgumentError);
+    expect(() => checkRecorderParams(const PolicyChoice(policyId: 'fixed_30s', detectorId: 'os')), returnsNormally);
+    expect(walkHeartbeatMsOf(const PolicyChoice(policyId: 'step_budget', detectorId: 'os')), sleepHeartbeatMs);
+  });
+
   group('sessionCpuFor(meta.json의 cpu 블록)', () {
     test('깨움 체제: repeat 5초·배터리 30초, 정확 알람·배터리 최적화는 비우고, OS 걸음을 쓰면 pedometer다', () async {
       final wake = FakeWakeApi();
@@ -93,6 +107,20 @@ void main() {
         'battery_opt_exempt': true,
         'step_source': null,
       });
+    });
+
+    test('hb_s를 주면 cpu 블록의 걷는 동안 간격도 그 값이다', () async {
+      const config = RecordingConfig(
+        mode: RecordingMode.policy,
+        sessionDir: '/s',
+        carryInitial: 'hand',
+        policy: PolicyChoice(
+            policyId: 'q_table',
+            detectorId: 'os',
+            policyParams: {'table': 'fixed_since_sq_retry_l0.7_e5', 'hb_s': '10'}),
+      );
+      final cpu = await sessionCpuFor(config, FakeWakeApi());
+      expect((cpu.heartbeatMs, cpu.idleHeartbeatMs, cpu.idleAfterMs), (10000, 30000, 60000));
     });
 
     test('네이티브를 읽지 못해도 cpu 블록은 만든다(정확 알람·배터리 최적화만 비운다)', () async {

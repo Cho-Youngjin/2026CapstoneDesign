@@ -66,6 +66,20 @@ void main() {
     expect((unknown.accel, unknown.osSteps, unknown.activity), (false, false, false));
   });
 
+  test('hb_s는 기록기 파라미터라 정책 파라미터에서 빼고, 5~30초 정수만 받는다', () {
+    const choice = PolicyChoice(
+        policyId: 'q_table', detectorId: 'os', policyParams: {'table': 'fixed_since_sq_retry_l0.7_e5', 'hb_s': '10'});
+    expect(choice.corePolicyParams, {'table': 'fixed_since_sq_retry_l0.7_e5'});
+    expect(choice.policyParams['hb_s'], '10'); // meta.json에는 그대로 남는다
+    expect(choice.walkHeartbeatMs, 10000);
+    expect(const PolicyChoice(policyId: 'q_table', detectorId: 'os').walkHeartbeatMs, isNull);
+    for (final bad in ['0', '4', '31', '7.5', 'abc']) {
+      expect(() => PolicyChoice(policyId: 'step_budget', detectorId: 'os', policyParams: {'hb_s': bad}).walkHeartbeatMs,
+          throwsArgumentError,
+          reason: bad);
+    }
+  });
+
   test('상태 메시지는 정책 상태와 측위 뒤 걸음 수를 함께 오가고, 키가 없으면 null이다', () {
     final status = RecorderStatus(
       startedAt: DateTime.utc(2026, 11, 11),

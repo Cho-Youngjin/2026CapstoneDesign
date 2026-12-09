@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:footstep_core/footstep_core.dart'
     show createDetector, createPolicy, detectorIds, parseKeyValues, policyIds;
 
+import '../recording/cpu_mode.dart' show checkRecorderParams;
 import '../recording/mark.dart';
 import '../recording/policy_choice.dart';
 import '../recording/recorder_status.dart';
@@ -123,9 +124,11 @@ class _LabPageState extends ConsumerState<LabPage> {
     final params = parseKeyValues(
       _paramsController.text.split(RegExp(r'\s+')).where((pair) => pair.isNotEmpty),
     );
-    createPolicy(_policyId, params);
+    final choice = PolicyChoice(policyId: _policyId, policyParams: params, detectorId: _detectorId);
+    createPolicy(_policyId, choice.corePolicyParams);
     createDetector(_detectorId);
-    return PolicyChoice(policyId: _policyId, policyParams: params, detectorId: _detectorId);
+    checkRecorderParams(choice);
+    return choice;
   }
 
   void _changeCarry(String position) {

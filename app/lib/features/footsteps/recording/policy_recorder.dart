@@ -45,7 +45,8 @@ class PolicyRecorder implements SessionRecorder {
 
   /// 수면 체제. 정책의 깨우기와 위치 요청 감시는 [AlarmWakeScheduler]가 받고, 단발 측위를 기다리는 동안은
   /// [HoldingLocationPort]가 footstep:fix로 CPU를 붙잡는다([location]은 실제 측위 포트다). OS 걸음은 pedometer가 아니라
-  /// 네이티브 걸음 센서 FIFO에서 깰 때마다 꺼낸다(os 감지기면 걷는 동안 5초, 새 걸음이 60초 없으면 30초마다 깬다).
+  /// 네이티브 걸음 센서 FIFO에서 깰 때마다 꺼낸다(os 감지기면 걷는 동안 [walkHeartbeatMs](기본 5초), 새 걸음이 60초
+  /// 없으면 30초마다 깬다).
   /// [files]는 wakes.csv를 연 것이어야 한다
   /// (PolicySessionFiles.open(sleep: true)). [startTimer]는 시험이 바꾼다.
   PolicyRecorder.sleeping({
@@ -59,6 +60,7 @@ class PolicyRecorder implements SessionRecorder {
     required WakeApi wake,
     required this.needs,
     this.batteryInterval = const Duration(seconds: 30),
+    int walkHeartbeatMs = sleepHeartbeatMs,
     StartTimer? startTimer,
   }) {
     final wakes = files.wakes;
@@ -84,7 +86,7 @@ class PolicyRecorder implements SessionRecorder {
       writeRow: wakes.add,
       flush: files.flushAll,
       onError: _reportError,
-      heartbeatMs: needs.osSteps ? sleepHeartbeatMs : null,
+      heartbeatMs: needs.osSteps ? walkHeartbeatMs : null,
       idleHeartbeatMs: needs.osSteps ? sleepIdleHeartbeatMs : null,
       idleAfterMs: needs.osSteps ? sleepIdleAfterMs : null,
       batteryIntervalMs: batteryInterval.inMilliseconds,

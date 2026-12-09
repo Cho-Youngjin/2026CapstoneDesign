@@ -8,7 +8,21 @@ import 'recording_mode.dart';
 const recordingRepeatMs = 5000;
 
 /// 수면 체제에서 걸음(os 감지기)을 확인하려고 깨우는 간격(ms, 2026-11-20 수면 체제 설계 3장). 걷는 동안의 간격이다.
+/// 정책 파라미터 hb_s로 바꿀 수 있다([walkHeartbeatMsOf]).
 const sleepHeartbeatMs = 5000;
+
+/// [choice]의 걷는 동안 걸음 확인 간격(ms): hb_s가 있으면 그 값, 없으면 [sleepHeartbeatMs]. hb_s가 잘못됐으면 던진다.
+int walkHeartbeatMsOf(PolicyChoice choice) => choice.walkHeartbeatMs ?? sleepHeartbeatMs;
+
+/// hb_s를 쓸 수 없는 설정이면 던진다 — OS 걸음을 쓰는 수면 체제 정책만 걸음 확인으로 깨운다. 다른 정책에 적으면 아무 일도
+/// 하지 않아 회차 조건을 잘못 적게 된다. 값 검사([PolicyChoice.walkHeartbeatMs])도 여기서 한다.
+void checkRecorderParams(PolicyChoice choice) {
+  if (choice.walkHeartbeatMs == null) return;
+  final needs = PolicySensorNeeds.of(choice);
+  if (!needs.osSteps || needs.accel) {
+    throw ArgumentError('hb_s는 OS 걸음(os 감지기)을 쓰는 정책에서만 씁니다: ${choice.policyId}/${choice.detectorId}');
+  }
+}
 
 /// 새 걸음 없이 [sleepIdleAfterMs]가 지나면 걸음 확인을 이 간격(ms)으로 늦춘다(2026-11-22 수면 체제 설계 11장). 실기기에서
 /// 5초 확인이 서 있는 동안에도 시간당 약 600번 깨워 E의 두 배 넘게(79 대 37 mAh/h) 썼다.
@@ -119,7 +133,7 @@ Future<SessionCpu> sessionCpuFor(RecordingConfig config, WakeApi wake) async {
   }
   return SessionCpu(
     mode: CpuMode.sleep,
-    heartbeatMs: osSteps ? sleepHeartbeatMs : null,
+    heartbeatMs: osSteps ? walkHeartbeatMsOf(choice) : null,
     idleHeartbeatMs: osSteps ? sleepIdleHeartbeatMs : null,
     idleAfterMs: osSteps ? sleepIdleAfterMs : null,
     batteryIntervalMs: recordingBatteryIntervalMs,

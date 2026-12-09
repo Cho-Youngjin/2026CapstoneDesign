@@ -17,7 +17,7 @@ from __future__ import annotations
 import argparse
 import math
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -76,6 +76,9 @@ class Options:
     stride_carry: bool = False
     retry: bool = False
     veh_weight: float = 0.0     # 탈것 구간 정답 점의 오차를 이 비중으로 보상에 넣는다(연구 5번, 0이면 처음 설계대로 뺌)
+    # 걷는 동안 걸음 확인 간격(초, 2026-12-04). 0이면 걸음을 읽기 시각에 그대로 본다(처음 설계·고정 표). 주면 폰 수면
+    # 체제처럼 그 간격(새 걸음 60초 없으면 30초)의 격자 시각에만 걸음을 넘기는 세션으로 배운다(with_os_grid).
+    grid_s: int = 0
 
     @property
     def n_states(self) -> int:
@@ -97,6 +100,8 @@ class Options:
             parts.append("retry")
         if self.veh_weight:
             parts.append(f"veh{self.veh_weight:g}")
+        if self.grid_s:
+            parts.append(f"grid{self.grid_s}")
         return "+".join(parts) or "base"
 
 
@@ -154,6 +159,13 @@ class SimSession:
     vehicles: list[Interval] = field(default_factory=list)
     act_t: np.ndarray = field(default_factory=lambda: np.zeros(0))     # 구글 활동 인식(activity.csv)
     act_code: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=int))
+    # 걸음 확인 격자(with_os_grid): 읽기마다 정책에 넘어가는 시각. None이면 읽기 시각 그대로 넘긴다(처음 설계).
+    deliver_t: np.ndarray | None = None
+    grid_ms: int = 0
+    # 재생기의 재생 범위(SessionData.startMs·endMs): 센서 기록(gps·accel·os_steps·activity·battery)의 가장 이른·늦은 시각.
+    # 격자는 이 시작 시각부터 센다. 0이면 start_ms·end_ms를 쓴다.
+    data_start_ms: int = 0
+    data_end_ms: int = 0
 
     def activity_before(self, t_ms: float) -> int:
         """t_ms 직전 활동 인식 결과: 0 모름, 1 정지, 2 걷기, 3 탈것."""
@@ -165,6 +177,14 @@ class SimSession:
         return (self.end_ms - self.start_ms) / 3.6e6
 
     def cum_at(self, t_ms: float) -> float:
+        """t_ms까지 정책에 넘어간 누적 걸음(그 시각 포함). 격자가 있으면 넘긴 시각(deliver_t)으로 센다."""
+        times = self.step_t if self.deliver_t is None else self.deliver_t
+        i = int(np.searchsorted(times, t_ms, side="right")) - 1
+        return float(self.step_cum[i]) if i >= 0 else 0.0
+
+    def cum_read_at(self, t_ms: float) -> float:
+        """읽기 시각이 t_ms 이하인 누적 걸음. 정책의 최근 60초 걸음은 걸음 기록의 읽기 시각으로 센다(QTablePolicy
+        _totalAt — OS 감지기는 묶인 걸음을 읽은 시각에 둔다). 격자가 없으면 cum_at과 같다."""
         i = int(np.searchsorted(self.step_t, t_ms, side="right")) - 1
         return float(self.step_cum[i]) if i >= 0 else 0.0
 
@@ -175,9 +195,11 @@ class SimSession:
         return float(self.step_cum[i]) if i >= 0 else 0.0
 
     def time_reaching(self, target: float) -> float:
-        """누적 걸음 수가 target 이상이 되는 첫 시각. 없으면 inf."""
+        """정책에 넘어간 누적 걸음 수가 target 이상이 되는 첫 시각(격자가 있으면 그 읽기를 넘긴 격자 시각). 없으면 inf."""
         j = int(np.searchsorted(self.step_cum, target, side="left"))
-        return float(self.step_t[j]) if j < len(self.step_t) else math.inf
+        if j >= len(self.step_t):
+            return math.inf
+        return float(self.step_t[j] if self.deliver_t is None else self.deliver_t[j])
 
     def dist(self, i: int, j: int) -> float:
         return haversine_m(*self.gps_ll[i], *self.gps_ll[j])
@@ -188,6 +210,25 @@ class SimSession:
         if i < len(self.gps_t) and self.gps_t[i] <= t_ms + FIX_TIMEOUT_MS:
             return float(self.gps_t[i]), i
         return t_ms + FIX_TIMEOUT_MS, None
+
+
+def data_range_ms(path: Path) -> tuple[int, int]:
+    """재생기 SessionData.startMs·endMs와 같은 범위: 센서 파일 다섯의 시각 열 최솟값·최댓값(읽지 못하는 시각은 뺀다).
+    기록이 없으면 (0, 0)."""
+    lo, hi = math.inf, -math.inf
+    for name in ("gps.csv", "accel.csv", "os_steps.csv", "activity.csv", "battery.csv"):
+        f = path / name
+        # 0바이트 파일(adb pull이 끊긴 경우)·t_ms 열이 없는 파일은 read_csv처럼 빈 기록으로 본다.
+        if not f.exists() or f.stat().st_size == 0:
+            continue
+        try:
+            raw = pd.read_csv(f, usecols=["t_ms"], dtype=str, on_bad_lines="skip")["t_ms"]
+        except ValueError:
+            continue
+        t = pd.to_numeric(raw, errors="coerce").dropna()
+        if len(t):
+            lo, hi = min(lo, float(t.min())), max(hi, float(t.max()))
+    return (int(lo), int(hi)) if math.isfinite(lo) else (0, 0)
 
 
 def load_sim_session(path: Path) -> SimSession:
@@ -207,7 +248,9 @@ def load_sim_session(path: Path) -> SimSession:
     truth = truth_points(gps, TRUTH_MAX_ACC_M)
     veh = vehicle_intervals(sess)
     act = read_csv(path / "activity.csv", ["t_ms", "type", "confidence"], ["t_ms"])
+    data_start, data_end = data_range_ms(path)
     return SimSession(
+        data_start_ms=data_start, data_end_ms=data_end,
         act_t=act["t_ms"].to_numpy(dtype=float),
         act_code=np.array([ACTIVITY_CODES.get(str(x).upper(), 0) for x in act["type"]], dtype=int),
         sid=sess.session_id, start_ms=int(sess.start_ms), end_ms=int(sess.end_ms),
@@ -217,6 +260,46 @@ def load_sim_session(path: Path) -> SimSession:
         truth_t=truth["t_ms"].to_numpy(dtype=float),
         truth_xy=proj.to_xy(truth["lat"].to_numpy(), truth["lng"].to_numpy()).reshape(-1, 2),
         truth_veh=in_intervals(truth["t_ms"].to_numpy(), veh), proj=proj, vehicles=veh)
+
+
+GRID_IDLE_MS = 30_000        # 폰 수면 체제: 새 걸음이 GRID_IDLE_AFTER_MS 없으면 이 간격으로 깬다(cpu_mode.dart)
+GRID_IDLE_AFTER_MS = 60_000
+
+
+def grid_deliver_times(step_t: np.ndarray, step_inc: np.ndarray, start: float, end: float, active: int,
+                       idle: int = GRID_IDLE_MS, idle_after: int = GRID_IDLE_AFTER_MS) -> np.ndarray:
+    """재생기 _adaptiveGrid(replay_engine.dart)와 같은 규칙으로 걸음 읽기마다 정책에 넘길 격자 시각을 정한다.
+
+    시작 시각부터 격자 시각을 차례로 정하며 읽기 시각 이후(같으면 그 시각) 첫 격자 시각에 넘긴다. 다음 간격은 그 격자에
+    새 걸음(누적값이 는 읽기, 첫 읽기는 기준)을 넘겼거나 마지막 새 걸음이 idle_after 안쪽이면 active, 아니면 idle이다."""
+    if active <= 0 or idle <= 0 or idle_after <= 0:
+        raise ValueError(f"격자 간격은 양수여야 합니다: {active}, {idle}, {idle_after}")
+    deliver = np.empty(len(step_t), dtype=float)
+    n, i, t, last_step = len(step_t), 0, float(start), float(start)
+    while True:
+        stepped = False
+        while i < n and step_t[i] <= t:
+            deliver[i] = t
+            if step_inc[i] > 0:
+                stepped = True
+                last_step = max(last_step, float(step_t[i]))
+            i += 1
+        if t >= end and i >= n:
+            break
+        t += active if stepped or t - last_step < idle_after else idle
+    return deliver
+
+
+def with_os_grid(ss: SimSession, active_ms: int) -> SimSession:
+    """걷는 동안 active_ms마다(새 걸음 60초 없으면 30초) 깨어 걸음을 넘기는 폰 수면 체제 세션(2026-12-04).
+    active_ms가 0이면 그대로(읽기 시각에 넘긴다)."""
+    if not active_ms:
+        return ss
+    inc = np.diff(ss.step_cum, prepend=0.0)
+    start = ss.data_start_ms or ss.start_ms
+    end = ss.data_end_ms or ss.end_ms
+    deliver = grid_deliver_times(ss.step_t, inc, start, end, active_ms)
+    return replace(ss, deliver_t=deliver, grid_ms=int(active_ms))
 
 
 # ---------------------------------------------------------------- 보폭 학습(footstep_core StrideLearner와 같은 규칙)
@@ -333,10 +416,13 @@ def run_episode(ss: SimSession, q: np.ndarray, variant: str, lam: float, *, eps:
     def known_at(t_out: float, t_req: float) -> float:
         """응답 시각에 정책이 아는 누적 걸음. 재생은 같은 밀리초의 걸음 기록을 미리 잡힌 측위 응답보다 늦게 넘긴다.
         단 그 걸음이 요청을 깨웠고 응답이 같은 밀리초면 걸음이 먼저다(2026-12-01 Dart 재생과 대조해 맞춤)."""
+        if ss.deliver_t is not None:
+            # 격자: 그 격자 시각의 걸음 묶음을 넘긴 뒤 측위 응답을 받는다(재생기 _scheduledFirst, 폰 WakeCycle).
+            return ss.cum_at(t_out)
         return ss.cum_at(t_out) if by_step and t_out == t_req else ss.cum_before(t_out)
 
     def features(t: float, now_total: float) -> int:
-        cad = now_total - ss.cum_at(t - 60_000) if use_steps else 0.0
+        cad = now_total - ss.cum_read_at(t - 60_000) if use_steps else 0.0
         if len(fixes) >= 2:
             i, j = fixes[-2], fixes[-1]
             dt = max((ss.gps_t[j] - ss.gps_t[i]) / 1000, 1.0)
@@ -367,7 +453,7 @@ def run_episode(ss: SimSession, q: np.ndarray, variant: str, lam: float, *, eps:
 
     def raw_features(t: float, now_total: float) -> np.ndarray:
         """구간으로 나누지 않은 연속 특징(RAW_FEATURES 순서). 표 상태와 같은 값을 쓰되 칸으로 자르지 않는다."""
-        cad = now_total - ss.cum_at(t - 60_000) if use_steps else 0.0
+        cad = now_total - ss.cum_read_at(t - 60_000) if use_steps else 0.0
         speed = 0.0
         if len(fixes) >= 2:
             i, j = fixes[-2], fixes[-1]
@@ -493,7 +579,7 @@ def train(sessions: list[SimSession], variant: str, lam: float, epochs: int = 12
           gamma: float = 0.9, opts: Options = BASE, stride_init: float = STRIDE_M) -> np.ndarray:
     rng = random.Random(seed)
     q = np.zeros((opts.n_states, len(actions_for(variant))))
-    order = list(sessions)
+    order = [with_os_grid(s, opts.grid_s * 1000) for s in sessions]
     for e in range(epochs):
         frac = e / max(epochs - 1, 1)
         eps = max(0.02, 0.3 * (1 - frac / 0.7))
@@ -580,10 +666,12 @@ def _init_worker():
     _WORKER["ev"], _WORKER["pilot"] = load_all()
 
 
-def _fold(job: tuple) -> dict:
-    """한 세션씩 빼는 평가의 한 겹: test 세션을 뺀 나머지(평가용 + pilot)로 배우고 test로 잰다."""
+def _fold(job: tuple) -> list[dict]:
+    """한 세션씩 빼는 평가의 한 겹: test 세션을 뺀 나머지(평가용 + pilot)로 배우고 test로 잰다.
+    job[6](eval_grids, 초 튜플)을 주면 test를 그 걸음 확인 간격마다 따로 잰다(행의 eval_grid_s). 없으면 배운 간격 하나."""
     k, variant, lam, epochs, seed = job[:5]
     opts = job[5] if len(job) > 5 else BASE
+    eval_grids = job[6] if len(job) > 6 else (opts.grid_s,)
     ev, pilot = _WORKER["ev"], _WORKER["pilot"]
     test = ev[k]
     others = [s for i, s in enumerate(ev) if i != k]
@@ -591,19 +679,23 @@ def _fold(job: tuple) -> dict:
     # 섞여 있어 넣지 않는다.
     stride0 = carried_stride(others) if opts.stride_carry and variant == "learned" else STRIDE_M
     q = train(others + pilot, variant, lam, epochs=epochs, seed=seed, opts=opts, stride_init=stride0)
-    row = {"session": test.sid, "variant": variant, "opts": opts.tag, "lam": lam, "seed": seed}
-    row.update(evaluate(test, q, variant, lam, opts=opts, stride_init=stride0))
-    return row
+    rows = []
+    for g in eval_grids:
+        row = {"session": test.sid, "variant": variant, "opts": opts.tag, "lam": lam, "seed": seed, "eval_grid_s": g}
+        row.update(evaluate(with_os_grid(test, g * 1000), q, variant, lam, opts=opts, stride_init=stride0))
+        rows.append(row)
+    return rows
 
 
 def run_loso(variants, lams, epochs: int, seeds: int, jobs: int, out: Path, opts: Options = BASE,
-             baselines: bool = True) -> pd.DataFrame:
+             baselines: bool = True, eval_grids: tuple[int, ...] | None = None) -> pd.DataFrame:
     from concurrent.futures import ProcessPoolExecutor
     ev, _ = load_all()
-    work = [(k, v, lam, epochs, s, opts) for v in variants for lam in lams for s in range(seeds)
+    grids = eval_grids or (opts.grid_s,)
+    work = [(k, v, lam, epochs, s, opts, grids) for v in variants for lam in lams for s in range(seeds)
             for k in range(len(ev))]
     with ProcessPoolExecutor(max_workers=jobs, initializer=_init_worker) as pool:
-        rows = list(pool.map(_fold, work, chunksize=1))
+        rows = [row for fold in pool.map(_fold, work, chunksize=1) for row in fold]
     for name, key in (BASELINES.items() if baselines else []):
         for ss in ev:
             r = {"session": ss.sid, "variant": name, "opts": "", "lam": np.nan, "seed": 0}
@@ -617,6 +709,8 @@ def run_loso(variants, lams, epochs: int, seeds: int, jobs: int, out: Path, opts
 
 def summarize(df: pd.DataFrame) -> pd.DataFrame:
     keys = ["variant", "opts", "lam"] if "opts" in df else ["variant", "lam"]
+    if "eval_grid_s" in df:
+        keys.append("eval_grid_s")
     g = df.groupby(keys, dropna=False)
     return g.agg(n=("session", "count"), fph_mean=("fixes_per_hour", "mean"), fph_med=("fixes_per_hour", "median"),
                  veh_fph=("vehicle_fixes_per_hour", "mean"), walk_p95_med=("walk_p95_m", "median"),
@@ -633,7 +727,8 @@ def options_from_tag(tag: str) -> Options:
                    reward=next((t for t in parts if t in ("square", "hinge", "proxy", "proxysq")), "linear"),
                    cost=next((t for t in parts if t in ("fail3x", "gpstime")), "request"), stride_carry="carry" in parts,
                    retry="retry" in parts,
-                   veh_weight=next((float(t[3:]) for t in parts if t.startswith("veh")), 0.0))
+                   veh_weight=next((float(t[3:]) for t in parts if t.startswith("veh")), 0.0),
+                   grid_s=next((int(t[4:]) for t in parts if t.startswith("grid")), 0))
 
 
 def train_ensemble(sessions: list[SimSession], variant: str, lam: float, n_seeds: int, epochs: int = 120,
@@ -644,16 +739,26 @@ def train_ensemble(sessions: list[SimSession], variant: str, lam: float, n_seeds
     return np.mean([train(sessions, variant, lam, epochs=epochs, seed=s, opts=opts) for s in range(n_seeds)], axis=0)
 
 
-def export_dart(entries: list[tuple], path: Path = DART_TABLES) -> None:
-    """배운 표를 Dart 상수로 쓴다(QTablePolicy가 읽는다). 상태마다 Q가 가장 큰 행동(같으면 앞 번호) — run_episode와 같다."""
+def export_dart(entries: list[tuple], path: Path = DART_TABLES, append: bool = False) -> None:
+    """배운 표를 Dart 상수로 쓴다(QTablePolicy가 읽는다). 상태마다 Q가 가장 큰 행동(같으면 앞 번호) — run_episode와 같다.
+    append면 있는 표는 그대로 두고 새 표만 끝에 더한다(고정 표를 다시 배우지 않으려고). 같은 이름이 있으면 거절한다."""
     budgets = ", ".join("double.infinity" if math.isinf(b) else f"{b:.1f}" for b in BUDGETS_M)
     lines = [
         "// 생성 파일 — 손으로 고치지 않는다. research에서 `python -m analysis.qlearn --export ...`로 다시 만든다.",
         "// 표마다 평가용 14세션 + pilot 세션 전체로 배웠다(Q-학습 120바퀴, 씨앗 0. 이름이 _e5로 끝나면 씨앗 0~4의 Q 평균).",
+        "// 이름에 grid가 있으면 그 걸음 확인 간격(초)의 격자로 배운 표다(폰에서는 hb_s를 같은 값으로 준다, 2026-12-04).",
         "import 'q_table_policy.dart';",
         "",
         "const qTables = <String, QTable>{",
     ]
+    if append:
+        text = path.read_text(encoding="utf-8")
+        for name, *_ in entries:
+            if f"  '{name}': QTable(" in text:
+                raise ValueError(f"q_tables.dart에 이미 표 {name}가 있습니다")
+        body = text[text.index("const qTables = <String, QTable>{\n") + len("const qTables = <String, QTable>{\n"):
+                    text.rindex("};")]
+        lines += body.rstrip("\n").split("\n")
     for name, variant, lam, q, *rest in entries:
         opts = rest[0] if rest else BASE
         b = budgets if variant != "none" else "double.infinity"
@@ -689,12 +794,18 @@ def main(argv=None):
     ap.add_argument("--retry", action="store_true", help="실패 중에도 걸음 47개마다 다시 재는 안전장치")
     ap.add_argument("--veh-weight", type=float, default=0.0, help="탈것 구간 오차를 보상에 넣는 비중(0이면 뺌)")
     ap.add_argument("--no-baselines", action="store_true")
+    ap.add_argument("--grid", type=int, default=0, help="걷는 동안 걸음 확인 간격(초)으로 배운다. 0이면 읽기 시각 그대로")
+    ap.add_argument("--append", action="store_true", help="--export 때 있는 표를 두고 새 표만 더한다")
+    ap.add_argument("--eval-grids", default="", help="LOSO에서 test를 잴 걸음 확인 간격(초)들, 쉼표로. 없으면 --grid")
     args = ap.parse_args(argv)
+    if args.grid < 0 or any(int(x) < 0 for x in args.eval_grids.split(",") if x):
+        ap.error("--grid·--eval-grids는 0(격자 없음) 이상이어야 합니다")
     opts = Options(extra=tuple(x for x in args.extra.split(",") if x), reward=args.reward, cost=args.cost,
-                   stride_carry=args.carry, retry=args.retry, veh_weight=args.veh_weight)
+                   stride_carry=args.carry, retry=args.retry, veh_weight=args.veh_weight, grid_s=args.grid)
     if args.loso:
+        eval_grids = tuple(int(x) for x in args.eval_grids.split(",") if x) or None
         df = run_loso(args.variants.split(","), [float(x) for x in args.lams.split(",")], args.epochs, args.seeds,
-                      args.jobs, Path(args.out), opts=opts, baselines=not args.no_baselines)
+                      args.jobs, Path(args.out), opts=opts, baselines=not args.no_baselines, eval_grids=eval_grids)
         pd.set_option("display.width", 200)
         print(summarize(df).to_string())
         return
@@ -711,8 +822,8 @@ def main(argv=None):
                 raise SystemExit("carry 표는 내보내지 않는다(초기 보폭을 Dart에 넣는 길이 아직 없다)")
             entries.append((name, variant, float(lam), train_ensemble(ev + pilot, variant, float(lam), n_seeds,
                                                                       epochs=args.epochs, opts=o), o))
-        export_dart(entries)
-        print(f"{DART_TABLES} 에 {len(entries)}개 표를 썼다")
+        export_dart(entries, append=args.append)
+        print(f"{DART_TABLES} 에 {len(entries)}개 표를 {'더했다' if args.append else '썼다'}")
         return
     if args.validate:
         acts = actions_for("fixed")
