@@ -68,6 +68,33 @@ final class GeoMath {
         return sum;
     }
 
+    /**
+     * p에서 선분 ab까지의 최단 거리(m). 수백 m 안의 짧은 거리라 p를 원점으로 한 평면(등장방형) 근사로 잰다.
+     * 수선의 발이 선분 밖이면 가까운 끝점까지의 거리다.
+     */
+    static double distanceToSegment(GeoPoint p, GeoPoint a, GeoPoint b) {
+        double ky = Math.toRadians(1) * EARTH_RADIUS_M;
+        double kx = ky * Math.cos(Math.toRadians(p.lat()));
+        double ax = (a.lng() - p.lng()) * kx;
+        double ay = (a.lat() - p.lat()) * ky;
+        double dx = (b.lng() - a.lng()) * kx;
+        double dy = (b.lat() - a.lat()) * ky;
+        double len2 = dx * dx + dy * dy;
+        double t = len2 == 0 ? 0 : Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2));
+        return Math.hypot(ax + t * dx, ay + t * dy);
+    }
+
+    /** p에서 꺾은선 pts까지의 최단 거리(m). 점이 하나면 그 점까지, 비어 있으면 무한대다. */
+    static double distanceToPolyline(GeoPoint p, List<GeoPoint> pts) {
+        if (pts.isEmpty()) return Double.POSITIVE_INFINITY;
+        if (pts.size() == 1) return haversine(p, pts.get(0));
+        double best = Double.POSITIVE_INFINITY;
+        for (int i = 1; i < pts.size(); i++) {
+            best = Math.min(best, distanceToSegment(p, pts.get(i - 1), pts.get(i)));
+        }
+        return best;
+    }
+
     static GeoPoint lerp(GeoPoint a, GeoPoint b, double t) {
         return new GeoPoint(a.lat() + (b.lat() - a.lat()) * t, a.lng() + (b.lng() - a.lng()) * t);
     }

@@ -49,4 +49,12 @@ public interface OsrmClient {
     default List<GeoPoint> match(String country, List<GeoPoint> points, List<Double> radiuses, List<Long> timestamps) {
         return List.of();
     }
+
+    /**
+     * 차도(car 프로필)로 waypoints를 차례로 지나는 경로 좌표(설계 2026-12-09 4-4). 점이 2개 미만이거나 차도 OSRM이
+     * 없거나 실패하면 빈 리스트. 탈것 구간을 OSM 노선으로 잇지 못했을 때만 쓴다.
+     */
+    default List<GeoPoint> carRoute(String country, List<GeoPoint> waypoints) {
+        return List.of();
+    }
 }

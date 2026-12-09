@@ -15,7 +15,11 @@ public enum ReconstructMethod {
     HMM_STEPS("hmm_steps"),
     // 걷기 구간은 straight, 탈것 구간은 hmm_steps로 잇는다. 걷기는 도로 맞춤이 오히려 오차를 키우고(골목·건물 사이를
     // 도로로 돌림), 탈것은 직선이 도로를 가로질러 지도에서 어색하기 때문이다(2026-11-30 평가용 14세션 비교).
-    HYBRID("hybrid");
+    HYBRID("hybrid"),
+    // 걷기 구간은 straight, 탈것 구간은 OSM 노선(지하철·버스) → 차도 OSRM → 직선 순서로 잇는다(설계 2026-12-09).
+    // 앱 기본값이다(요청에 method가 없을 때). hybrid처럼 이미 있는 Reconstructor를 구간 종류에 따라 골라 쓰는 규칙이고,
+    // 이 방법에서만 역 정차(still)와 탈것 앞 10분 공백을 탈것 구간에 넣는다(RouteReconstructionService).
+    TRANSIT("transit");
 
     private final String wireName;
 

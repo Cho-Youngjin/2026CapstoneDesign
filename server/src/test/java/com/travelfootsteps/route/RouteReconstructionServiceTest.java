@@ -2,6 +2,7 @@ package com.travelfootsteps.route;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import static com.travelfootsteps.route.GridOsrm.at;
@@ -214,14 +215,15 @@ class RouteReconstructionServiceTest {
     }
 
     @Test
-    void method를_빼면_앱_기본값_osrm_match_radius로_복원한다() {
+    void method를_빼면_앱_기본값_transit으로_걷기는_직선으로_잇는다() {
         GridOsrm osrm = new GridOsrm();
         RouteReconstructionService service = new RouteReconstructionService(osrm);
 
         ReconstructResponse response = service.reconstruct(request(null, List.of(walking(0, 0, 0), walking(60, 100, 0)), null));
 
-        assertThat(response.method()).isEqualTo(ReconstructMethod.OSRM_MATCH_RADIUS);
-        assertThat(osrm.matchCalls).isEqualTo(1);
+        assertThat(response.method()).isEqualTo(ReconstructMethod.TRANSIT);
+        assertThat(osrm.matchCalls).isZero();
+        assertThat(response.segments().get(0).coords()).containsExactly(at(0, 0), at(100, 0));
     }
 
     @Test
@@ -315,5 +317,106 @@ class RouteReconstructionServiceTest {
         RouteReconstructionService service = new RouteReconstructionService(new GridOsrm());
 
         assertThat(service.reconstruct(request(ReconstructMethod.HMM_STEPS, points, List.of())).segments()).isEmpty();
+    }
+
+    private static TransitLine subwayAlongY(double y) {
+        List<GeoPoint> pts = new ArrayList<>();
+        for (int x = 0; x <= 3000; x += 500) pts.add(at(x, y));
+        return new TransitLine(1L, "subway", "1", "test line", List.of(pts));
+    }
+
+    // 걷기 → 탈것(역 정차 still 한 번, 12분 끊긴 뒤 첫 점도 탈것) → 걷기
+    private static final List<TrackPoint> SUBWAY_DAY = List.of(
+            walking(0, 0, 0), walking(60, 300, 0),
+            p(120, 800, 20, 0, "vehicle"),
+            p(180, 1200, 10, 0, "still"),
+            p(240, 1800, 15, 0, "vehicle"),
+            p(960, 2500, 10, 0, "vehicle"),
+            walking(1020, 2600, 30));
+
+    @Test
+    void transit은_걷기를_직선으로_탈것을_노선으로_잇고_정차_still과_탈것_앞_공백을_탈것_구간에_넣는다() {
+        RouteReconstructionService service = new RouteReconstructionService(new GridOsrm(),
+                (a, b, margin) -> List.of(subwayAlongY(-20)));
+
+        ReconstructResponse response = service.reconstruct(request(ReconstructMethod.TRANSIT, SUBWAY_DAY, List.of()));
+
+        assertThat(response.segments()).extracting(RouteSegment::kind)
+                .containsExactly(SegmentKind.WALK, SegmentKind.VEHICLE, SegmentKind.WALK);
+        assertThat(response.segments().get(0).coords()).containsExactly(at(0, 0), at(300, 0));
+        RouteSegment ride = response.segments().get(1);
+        assertThat(ride.fallback()).isFalse();
+        assertThat(ride.transit()).isEqualTo(new TransitInfo("subway", "1", "test line"));
+        assertThat(ride.coords().get(0)).isEqualTo(at(300, 0));
+        assertThat(ride.coords().get(ride.coords().size() - 1)).isEqualTo(at(2500, 10));
+        for (GeoPoint c : ride.coords().subList(1, ride.coords().size() - 1)) {
+            assertThat(GridOsrm.y(c)).isCloseTo(-20, within(0.5));
+        }
+    }
+
+    @Test
+    void transit이_아닌_방법은_정차_still에서_탈것을_나누고_탈것_앞_공백도_자른다() {
+        RouteReconstructionService service = new RouteReconstructionService(new GridOsrm(true));
+
+        List<RouteSegment> segments = service.reconstruct(request(ReconstructMethod.STRAIGHT, SUBWAY_DAY, List.of())).segments();
+
+        assertThat(segments).extracting(RouteSegment::kind).containsExactly(
+                SegmentKind.WALK, SegmentKind.VEHICLE, SegmentKind.WALK, SegmentKind.VEHICLE,
+                SegmentKind.ESTIMATED, SegmentKind.WALK);
+        assertThat(segments).extracting(RouteSegment::transit).containsOnlyNulls();
+    }
+
+    @Test
+    void kinds는_탈것_사이에_걷기_없이_낀_점만_탈것으로_바꾼다() {
+        String[] states = {"still", "vehicle", "still", "unknown", "vehicle", "walking", "still", "vehicle", "still"};
+        List<Waypoint> run = new ArrayList<>();
+        for (int i = 0; i < states.length; i++) {
+            run.add(new Waypoint(i * 1000L, i * 1000L, at(i * 10, 0), 5.0, null, states[i]));
+        }
+        SegmentKind w = SegmentKind.WALK;
+        SegmentKind v = SegmentKind.VEHICLE;
+
+        assertThat(RouteReconstructionService.kinds(run, true)).containsExactly(w, v, v, v, v, w, w, v, w);
+        assertThat(RouteReconstructionService.kinds(run, false)).containsExactly(w, v, w, w, v, w, w, v, w);
+    }
+
+    @Test
+    void kinds는_탈것_사이에_낀_머문_곳을_탈것으로_바꾸지_않고_이어_붙이기도_거기서_끊는다() {
+        for (String stayState : new String[] {"still", null}) {
+            List<Waypoint> run = List.of(
+                    new Waypoint(0, 0, at(0, 0), 5.0, null, "vehicle"),
+                    new Waypoint(1000, 3_600_000, at(100, 0), 50.0, null, stayState),
+                    new Waypoint(3_601_000, 3_601_000, at(200, 0), 5.0, null, "vehicle"),
+                    new Waypoint(3_602_000, 3_602_000, at(210, 0), 5.0, null, "still"),
+                    new Waypoint(3_603_000, 3_603_000, at(220, 0), 5.0, null, "vehicle"));
+
+            assertThat(RouteReconstructionService.kinds(run, true)).containsExactly(
+                    SegmentKind.VEHICLE, SegmentKind.WALK, SegmentKind.VEHICLE, SegmentKind.VEHICLE, SegmentKind.VEHICLE);
+        }
+    }
+
+    @Test
+    void kinds는_점_하나짜리_still이_두_탈것_사이에_끼면_여전히_탈것으로_이어_붙인다() {
+        List<Waypoint> run = List.of(
+                new Waypoint(0, 0, at(0, 0), 5.0, null, "vehicle"),
+                new Waypoint(1000, 1000, at(100, 0), 5.0, null, "still"),
+                new Waypoint(2000, 2000, at(200, 0), 5.0, null, null),
+                new Waypoint(3000, 3000, at(300, 0), 5.0, null, "vehicle"));
+
+        assertThat(RouteReconstructionService.kinds(run, true)).containsExactly(
+                SegmentKind.VEHICLE, SegmentKind.VEHICLE, SegmentKind.VEHICLE, SegmentKind.VEHICLE);
+    }
+
+    @Test
+    void splitAtGaps는_탈것_앞_공백을_1시간_미만일_때만_이어_붙인다() {
+        long minute = 60_000L;
+        for (long gapMinutes : new long[] {59, 60}) {
+            List<Waypoint> run = List.of(
+                    new Waypoint(0, 0, at(0, 0), 5.0, null, "walking"),
+                    new Waypoint(gapMinutes * minute, gapMinutes * minute, at(500, 0), 5.0, null, "vehicle"));
+
+            assertThat(RouteReconstructionService.splitAtGaps(run, true)).hasSize(gapMinutes == 59 ? 1 : 2);
+            assertThat(RouteReconstructionService.splitAtGaps(run, false)).hasSize(2);
+        }
     }
 }

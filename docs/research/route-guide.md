@@ -42,7 +42,7 @@ curl -s -X POST http://localhost:9090/api/route/reconstruct \
 
 - `points`: `fixes.csv`의 행을 그대로 옮긴다(`t_ms`→`t`, `accuracy_m`→`accuracy`, `steps_since_prev`→`stepsSincePrev`, `state`). 최대 2000개, 대상 국가는 KR 고정이다.
 - `stays`: `stays.csv`의 행(`arrive_ms`→`arrive`, `leave_ms`→`leave`, `lat`, `lng`). 최대 500개. 빼도 된다.
-- `method`: 빼면 앱 기본값 `osrm_match_radius`다.
+- `method`: 빼면 앱 기본값 `transit`이다.
 - 응답: `{"method": …, "segments": [{"kind": "walk|vehicle|estimated", "coords": [{"lat","lng"}…], "fallback": false}]}`
 
 ## 4. 복원 방법
@@ -52,8 +52,10 @@ curl -s -X POST http://localhost:9090/api/route/reconstruct \
 | `straight` | 점을 직선으로 잇는다 |
 | `nearest` | 점마다 200m 안의 가장 가까운 도로에 붙인 뒤 직선으로 잇는다 |
 | `osrm_match` | OSRM `/match` 기본값(GPS 표준편차 5m) |
-| `osrm_match_radius` | `/match`에 점 정확도를 5~50m로 맞춘 `radiuses`와 초 단위 `timestamps`를 넘긴다(**앱 기본값**) |
+| `osrm_match_radius` | `/match`에 점 정확도를 5~50m로 맞춘 `radiuses`와 초 단위 `timestamps`를 넘긴다 |
 | `hmm_steps` | **제안**. Newson & Krumm(2009) HMM의 전이 확률에 걸음 수 × 보폭을 쓴다. 후보는 200m 안의 도로 위 점 5개, 고른 후보 사이는 `/route`로 잇는다 |
+| `hybrid` | 걷기는 `straight`, 탈것은 `hmm_steps` |
+| `transit` | 걷기는 `straight`, 탈것은 OSM 노선(지하철·버스, `transit_route` 표) → 차도 OSRM(`osrm.car-base-urls`) → 직선. 노선에 붙인 구간은 `transit: {mode, ref, name}`을 싣는다. 이 방법에서만 역 정차 `still`과 탈것 앞 10분 공백을 탈것 구간에 넣는다(**앱 기본값**, 설계 2026-12-09) |
 
 처리 순서는 모든 방법이 같다.
 0. 정확도(`accuracy`)가 50m(앱의 오차 예산 E)보다 나쁜 점은 먼저 버린다. 네트워크 위치가 정확도 49~68m로 보고되고도 1km 넘게 튀는 일이 있어서다. 버린 점의 `stepsSincePrev`는 다음 남은 점에 더하고(뒤에 남은 점이 없으면 버린다), `accuracy`를 모르는 점은 남긴다. 점이 모두 빠지면 점이 없는 요청과 같다.

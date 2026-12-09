@@ -84,11 +84,12 @@ class ReconstructControllerTest {
     }
 
     @Test
-    void method를_빼면_앱_기본값_osrm_match_radius로_복원한다() throws Exception {
+    void method를_빼면_앱_기본값_transit으로_복원한다() throws Exception {
         send("{\"points\":" + points(2) + "}")
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.method").value("osrm_match_radius"))
-                .andExpect(jsonPath("$.segments.length()").value(1));
+                .andExpect(jsonPath("$.method").value("transit"))
+                .andExpect(jsonPath("$.segments.length()").value(1))
+                .andExpect(jsonPath("$.segments[0].transit").doesNotExist());
     }
 
     @Test

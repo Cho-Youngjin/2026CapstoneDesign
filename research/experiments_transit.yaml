@@ -1,0 +1,47 @@
+# 탈것 노선 매칭(transit) 재검증(docs/superpowers/specs/2026-12-09-transit-matching-design.md 5장).
+# holdout 4세션의 Q 재생을 transit·지금 앱 기본값(osrm_match_radius)·지난 평가(hybrid)로 복원해 local_straight와 비교한다.
+# holdout 세션 목록과 데이터는 원래 작업 폴더의 research/에만 있으므로, 이 파일을 그 research/로 복사해서 돌린다:
+#   1) 서버(이 브랜치) 18090 + 도보 OSRM 5001 + 차도 OSRM 5003 + transit_route 가져오기 완료
+#   2) python -m analysis.run --config experiments_transit.yaml
+#   3) python -m analysis.transit_report --results results/transit
+sessions: sessions.yaml
+data_dir: data/sessions
+results_dir: results/transit
+footstep_core: ../packages/footstep_core
+
+use: [holdout]
+ttff: 0
+
+truth:
+  max_accuracy_m: 20
+  min_hop_m: 10
+
+stays:
+  min_truth_stay_s: 600
+  min_overlap: 0.5
+  max_distance_m: 100
+
+runs:
+  - policy: q_table                         # Q 고정 표(발표 20쪽과 같은 재생)
+    detector: os
+    params: {table: fixed_since_sq_retry_l0.7_e5}
+
+step_detectors: []
+
+local_straight: true
+
+reconstruct:
+  enabled: true
+  server_url: http://localhost:18090
+  token: dev-fake-token
+  timeout_s: 120
+  skip_all_fallback: true
+  methods:
+    - osrm_match_radius
+    - {name: hybrid, method: hybrid, hmm: {betaM: 50, sigmaMinM: 3}}
+    - transit
+
+battery:
+  use: []
+
+plots: false

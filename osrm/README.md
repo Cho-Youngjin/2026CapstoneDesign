@@ -71,6 +71,38 @@ curl "http://localhost:5001/route/v1/foot/127.329145,37.545996;127.3098,37.5548?
 `code: "Ok"`와 함께 실제 도보 경로 좌표가 나오면 정상이다. (좌표 순서가
 `lng,lat`인 것에 주의 — GeoJSON 관례라 Google과 반대다.)
 
+## 탈것 구간용 차도 서버
+
+탈것 구간을 OSM 노선(지하철·버스)으로 잇지 못하면 차도 최단 경로로 잇는다
+(설계 `docs/superpowers/specs/2026-12-09-transit-matching-design.md`). 같은 한국
+데이터를 car 프로필로 전처리한 별도 인스턴스다.
+
+```bash
+bash setup-car.sh               # 최초 1회 — data-car/에 car 프로필 전처리
+docker compose up -d osrm-car   # http://localhost:5003
+```
+
+`server/.env`에 `OSRM_CAR_BASE_URL=http://localhost:5003`을 넣는다. 비워 두면 차도
+단계를 건너뛰고 직선으로 채운다.
+
+## 탈것 구간용 노선 데이터
+
+탈것 구간은 OSM 노선(지하철·철도·버스 relation)을 따라 그린다. `setup.sh`가 받은 같은
+한국 PBF에서 노선을 뽑아(외부 요청 없음) 서버 DB(`transit_route`)에 넣는다.
+
+```bash
+pip install osmium                 # pyosmium, 처음 한 번
+python transit/extract_pbf.py      # data/south-korea.osm.pbf → data-transit/rail.json, bus.json (1분 안팎)
+```
+
+```powershell
+# server/에서 — PostgreSQL이 떠 있어야 한다. 가져오기가 끝나면 저절로 종료된다.
+$env:SPRING_PROFILES_ACTIVE = "local,transit-import"; .\gradlew.bat bootRun
+```
+
+PBF를 새로 받았으면 다시 뽑아 가져온다. 같은 노선(osm_id)은 덮어쓴다. 공용 Overpass 서버는
+쓰지 않는다(연속 요청을 막고, 이 저장소에서 쓰던 IP는 차단됐다).
+
 ## 실서버(Spring)에 연결할 때
 
 `server/`의 `route` 패키지(2026-10-04 이관)가 이 컨테이너를 그대로 호출한다. `server/.env`에

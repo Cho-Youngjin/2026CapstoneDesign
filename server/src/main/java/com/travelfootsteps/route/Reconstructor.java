@@ -9,7 +9,12 @@ interface Reconstructor {
 
     List<Piece> reconstruct(String country, List<Waypoint> run, HmmOptions options);
 
-    record Piece(List<GeoPoint> coords, boolean fallback) {
+    record Piece(List<GeoPoint> coords, boolean fallback, TransitInfo transit) {
+
+        /** 노선 정보가 없는 조각(transit 외의 모든 방법). */
+        Piece(List<GeoPoint> coords, boolean fallback) {
+            this(coords, fallback, null);
+        }
 
         /** 받은 점을 그대로 직선으로 잇는 대체 조각. */
         static Piece straight(List<Waypoint> run) {
