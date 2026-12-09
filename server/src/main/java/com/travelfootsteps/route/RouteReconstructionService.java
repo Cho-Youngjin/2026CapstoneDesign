@@ -1,5 +1,6 @@
 package com.travelfootsteps.route;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -23,6 +24,10 @@ import java.util.Map;
  *   <li>10분 이상의 공백(측위 실패·걸음 없는 이동)에서 자르고, 공백 양 끝은 /route로 이어 estimated로 표시한다.</li>
  *   <li>남은 구간을 도보·탈것으로 나눠 요청한 방법으로 잇는다. 실패한 조각은 직선 + fallback이다.</li>
  * </ol>
+ *
+ * <p>transit(앱 기본값, 설계 2026-12-09)은 탈것 구간을 OSM 노선에 붙인다. 이 방법에서만 탈것 구간을 넓힌다 — 두 탈것 점
+ * 사이에 걷기 없이 낀 점(역 정차 still 등)은 탈것으로 보고, 10분 넘는 공백도 뒤 점이 탈것이면 자르지 않는다(지하철에서
+ * GPS가 오래 끊긴 경우). 다른 방법은 예전 그대로라 지난 연구 결과가 바뀌지 않는다.
  */
 @Service
 public class RouteReconstructionService {
@@ -48,17 +53,27 @@ public class RouteReconstructionService {
     private final OsrmClient osrmClient;
     private final Map<ReconstructMethod, Reconstructor> reconstructors = new EnumMap<>(ReconstructMethod.class);
 
+    /** 노선 데이터 없이 만든다(테스트용). transit의 탈것 구간은 차도 → 직선으로만 잇는다. */
     public RouteReconstructionService(OsrmClient osrmClient) {
+        this(osrmClient, TransitRouteLookup.NONE);
+    }
+
+    // @Autowired: 생성자가 둘이라 스프링에게 빈을 만들 때 이 생성자를 쓰라고 알린다. transitLookup에는
+    // JpaTransitRouteLookup 빈(transit_route 표 조회)이 들어온다.
+    @Autowired
+    public RouteReconstructionService(OsrmClient osrmClient, TransitRouteLookup transitLookup) {
         this.osrmClient = osrmClient;
         reconstructors.put(ReconstructMethod.STRAIGHT, new StraightReconstructor());
         reconstructors.put(ReconstructMethod.NEAREST, new NearestReconstructor(osrmClient));
         reconstructors.put(ReconstructMethod.OSRM_MATCH, new OsrmMatchReconstructor(osrmClient, false));
         reconstructors.put(ReconstructMethod.OSRM_MATCH_RADIUS, new OsrmMatchReconstructor(osrmClient, true));
         reconstructors.put(ReconstructMethod.HMM_STEPS, new HmmStepsReconstructor(osrmClient));
+        reconstructors.put(ReconstructMethod.TRANSIT,
+                new TransitReconstructor(new TransitMatcher(transitLookup), osrmClient));
     }
 
     public ReconstructResponse reconstruct(ReconstructRequest request) {
-        ReconstructMethod method = request.method() != null ? request.method() : ReconstructMethod.OSRM_MATCH_RADIUS;
+        ReconstructMethod method = request.method() != null ? request.method() : ReconstructMethod.TRANSIT;
         HmmOptions options = HmmOptions.orDefaults(request.hmm());
         List<Waypoint> waypoints = waypoints(request.points(), request.stays() != null ? request.stays() : List.of());
 
@@ -70,7 +85,7 @@ public class RouteReconstructionService {
         }
 
         GeoPoint previousEnd = null;
-        for (List<Waypoint> run : splitAtGaps(waypoints)) {
+        for (List<Waypoint> run : splitAtGaps(waypoints, method == ReconstructMethod.TRANSIT)) {
             List<RouteSegment> runSegments = reconstructRun(method, run, options);
             GeoPoint start = runSegments.isEmpty() ? run.get(0).point() : runSegments.get(0).coords().get(0);
             if (previousEnd != null) segments.add(estimated(previousEnd, start));
@@ -95,7 +110,7 @@ public class RouteReconstructionService {
                     List<GeoPoint> coords = new ArrayList<>(segment.coords().size() + 1);
                     coords.add(previousEnd);
                     coords.addAll(segment.coords());
-                    segment = new RouteSegment(segment.kind(), coords, segment.fallback());
+                    segment = new RouteSegment(segment.kind(), coords, segment.fallback(), segment.transit());
                 }
             }
             out.add(segment);
@@ -163,10 +178,19 @@ public class RouteReconstructionService {
 
     /** 2단계: 앞 점이 끝난 뒤 다음 점까지 10분 이상 비면 자른다. */
     static List<List<Waypoint>> splitAtGaps(List<Waypoint> waypoints) {
+        return splitAtGaps(waypoints, false);
+    }
+
+    /**
+     * keepVehicleGaps(transit)면 공백 뒤 첫 점이 탈것일 때는 자르지 않는다 — 지하철에서 GPS가 10분 넘게 끊겨도
+     * 공백 앞 점(탑승 점)부터 탈것 구간 하나로 노선에 맞춘다(holdout 20261204-135842: 탑승 직후 11분 공백).
+     */
+    static List<List<Waypoint>> splitAtGaps(List<Waypoint> waypoints, boolean keepVehicleGaps) {
         List<List<Waypoint>> runs = new ArrayList<>();
         List<Waypoint> current = new ArrayList<>();
         for (Waypoint w : waypoints) {
-            if (!current.isEmpty() && w.startT() - current.get(current.size() - 1).endT() >= GAP_MS) {
+            boolean gap = !current.isEmpty() && w.startT() - current.get(current.size() - 1).endT() >= GAP_MS;
+            if (gap && !(keepVehicleGaps && w.isVehicle())) {
                 runs.add(current);
                 current = new ArrayList<>();
             }
@@ -178,15 +202,16 @@ public class RouteReconstructionService {
 
     /** 3단계: 한 덩어리를 도보·탈것으로 나눠 잇는다. 점 사이의 종류는 도착하는 점의 상태로 정한다. */
     private List<RouteSegment> reconstructRun(ReconstructMethod method, List<Waypoint> run, HmmOptions options) {
+        List<SegmentKind> kinds = kinds(run, method == ReconstructMethod.TRANSIT);
         List<RouteSegment> out = new ArrayList<>();
         int from = 0;
         while (from < run.size() - 1) {
-            SegmentKind kind = kindOf(run.get(from + 1));
+            SegmentKind kind = kinds.get(from + 1);
             int to = from + 1;
-            while (to + 1 < run.size() && kindOf(run.get(to + 1)) == kind) to++;
+            while (to + 1 < run.size() && kinds.get(to + 1) == kind) to++;
             Reconstructor reconstructor = reconstructors.get(methodFor(method, kind));
             for (Reconstructor.Piece piece : reconstructor.reconstruct(COUNTRY, run.subList(from, to + 1), options)) {
-                out.add(new RouteSegment(kind, piece.coords(), piece.fallback()));
+                out.add(new RouteSegment(kind, piece.coords(), piece.fallback(), piece.transit()));
             }
             from = to;
         }
@@ -194,16 +219,46 @@ public class RouteReconstructionService {
     }
 
     /**
-     * 구간 종류에 실제로 쓸 방법. hybrid만 종류에 따라 갈리고(걷기 straight, 탈것 hmm_steps), 나머지는 요청한 방법 그대로다.
-     * hybrid는 reconstructors 맵에 따로 넣지 않는다 — 이미 있는 두 Reconstructor를 구간마다 골라 쓰는 규칙일 뿐이다.
+     * 점마다의 종류(그 점에 도착하는 구간의 종류). 상태가 vehicle이면 탈것, 아니면 도보다.
+     * bridgeStill(transit)이면 두 탈것 점 사이에 walking 없이 낀 점(still·unknown·otherMotion·상태 없음)도 탈것으로 본다 —
+     * 열차가 역에 선 동안 찍힌 still이 탈것 구간을 둘로 쪼개지 않게 한다(holdout 20261204-090454). 첫 탈것 점 앞과
+     * 마지막 탈것 점 뒤의 still(정류장에서 기다림, 내린 뒤)은 그대로 도보다.
      */
-    private static ReconstructMethod methodFor(ReconstructMethod method, SegmentKind kind) {
-        if (method != ReconstructMethod.HYBRID) return method;
-        return kind == SegmentKind.VEHICLE ? ReconstructMethod.HMM_STEPS : ReconstructMethod.STRAIGHT;
+    static List<SegmentKind> kinds(List<Waypoint> run, boolean bridgeStill) {
+        List<SegmentKind> out = new ArrayList<>(run.size());
+        for (Waypoint w : run) out.add(kindOf(w));
+        if (!bridgeStill) return out;
+        int lastVehicle = -1;
+        for (int i = 0; i < run.size(); i++) {
+            Waypoint w = run.get(i);
+            if (w.isVehicle()) {
+                if (lastVehicle >= 0) {
+                    for (int k = lastVehicle + 1; k < i; k++) out.set(k, SegmentKind.VEHICLE);
+                }
+                lastVehicle = i;
+            } else if ("walking".equals(w.state())) {
+                lastVehicle = -1;
+            }
+        }
+        return out;
     }
 
-    private static SegmentKind kindOf(Waypoint arriving) {
-        return arriving.isVehicle() ? SegmentKind.VEHICLE : SegmentKind.WALK;
+    /**
+     * 구간 종류에 실제로 쓸 방법. hybrid·transit만 종류에 따라 갈리고(걷기는 둘 다 straight, 탈것은 hmm_steps·transit),
+     * 나머지는 요청한 방법 그대로다. 두 규칙 모두 reconstructors 맵의 Reconstructor를 구간마다 골라 쓸 뿐이다.
+     */
+    private static ReconstructMethod methodFor(ReconstructMethod method, SegmentKind kind) {
+        if (method == ReconstructMethod.HYBRID) {
+            return kind == SegmentKind.VEHICLE ? ReconstructMethod.HMM_STEPS : ReconstructMethod.STRAIGHT;
+        }
+        if (method == ReconstructMethod.TRANSIT) {
+            return kind == SegmentKind.VEHICLE ? ReconstructMethod.TRANSIT : ReconstructMethod.STRAIGHT;
+        }
+        return method;
+    }
+
+    private static SegmentKind kindOf(Waypoint w) {
+        return w.isVehicle() ? SegmentKind.VEHICLE : SegmentKind.WALK;
     }
 
     private RouteSegment estimated(GeoPoint from, GeoPoint to) {

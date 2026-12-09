@@ -79,7 +79,7 @@ List<RouteSegmentView> _joinChunk(List<RouteSegmentView> joined, List<RouteSegme
   ];
 }
 
-/// `POST /api/route/reconstruct`(R5)의 앱 쪽 클라이언트. 방법은 보내지 않아 서버 기본값(`osrm_match_radius`)을 쓴다(설계 9-4).
+/// `POST /api/route/reconstruct`(R5)의 앱 쪽 클라이언트. 방법은 보내지 않아 서버 기본값(`transit` — 걷기 직선, 탈것 노선)을 쓴다(설계 9-4, 2026-12-09).
 /// 기록 좌표는 복원할 때만 보내고 서버는 저장하지 않는다(설계 9-3). 실패하면 dio의 [DioException]을 그대로 던진다.
 class RouteReconstructApi {
   RouteReconstructApi(this._dio, {this._maxPoints = 2000});
