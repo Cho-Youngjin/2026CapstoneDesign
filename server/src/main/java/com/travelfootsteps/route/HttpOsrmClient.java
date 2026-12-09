@@ -112,6 +112,20 @@ public class HttpOsrmClient implements OsrmClient {
         return geometry(data.path("routes").path(0).path("geometry"));
     }
 
+    // 차도 인스턴스는 도보와 다른 주소(osrm.car-base-urls)라 get()의 차단기도 주소별로 따로 걸린다.
+    // OSRM은 URL의 프로필 이름을 보지 않지만(인스턴스마다 프로필 하나) 관례대로 driving을 쓴다.
+    @Override
+    public List<GeoPoint> carRoute(String country, List<GeoPoint> waypoints) {
+        String baseUrl = properties.carBaseUrl(country);
+        if (baseUrl.isEmpty() || waypoints.size() < 2) return List.of();
+
+        String coords = waypoints.stream().map(HttpOsrmClient::lngLat).collect(Collectors.joining(";"));
+        JsonNode data = get(baseUrl + "/route/v1/driving/" + coords + "?overview=full&geometries=geojson");
+        if (data == null || !"Ok".equals(data.path("code").asText())) return List.of();
+
+        return geometry(data.path("routes").path(0).path("geometry"));
+    }
+
     // 실시간 경로 스냅(/api/route/snap)이 쓰는 기존 방식: 모든 점에 30m 반경을 보낸다.
     @Override
     public List<GeoPoint> match(String country, List<GeoPoint> points) {

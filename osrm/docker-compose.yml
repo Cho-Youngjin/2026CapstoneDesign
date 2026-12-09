@@ -26,3 +26,14 @@ services:
     volumes:
       - ./data-japan:/data
     restart: unless-stopped
+
+  # 탈것 구간을 노선으로 잇지 못했을 때 차도로 잇는 데 쓴다(설계 2026-12-09). 실행 전 ./setup-car.sh로
+  # 같은 한국 데이터를 car 프로필로 한 번 전처리해야 한다 — README.md 참고.
+  osrm-car:
+    image: osrm/osrm-backend
+    command: osrm-routed --algorithm mld /data/south-korea.osrm
+    ports:
+      - "5003:5000"
+    volumes:
+      - ./data-car:/data
+    restart: unless-stopped
