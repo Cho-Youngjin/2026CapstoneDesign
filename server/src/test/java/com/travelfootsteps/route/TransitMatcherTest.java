@@ -94,4 +94,16 @@ class TransitMatcherTest {
 
         assertThat(margin[0]).isEqualTo(600.0);
     }
+
+    @Test
+    void 가운데_측위_평균이_철도_50m_버스_30m를_넘으면_후보에서_뺀다() {
+        TransitLine subway = line(11, "subway", at(0, 0), at(2000, 0), at(4000, 0));
+        TransitLine bus = line(12, "bus", at(0, 0), at(2000, 0), at(4000, 0));
+
+        // 후보가 하나뿐이라 점수 순서로는 갈리지 않는다. 가운데 측위 평균 거리 규칙만이 결과를 정한다.
+        assertThat(matcher(subway).match(BOARD, ALIGHT, List.of(at(2000, 60)))).isEmpty();
+        assertThat(matcher(subway).match(BOARD, ALIGHT, List.of(at(2000, 45)))).isPresent();
+        assertThat(matcher(bus).match(BOARD, ALIGHT, List.of(at(2000, 40)))).isEmpty();
+        assertThat(matcher(bus).match(BOARD, ALIGHT, List.of(at(2000, 25)))).isPresent();
+    }
 }
