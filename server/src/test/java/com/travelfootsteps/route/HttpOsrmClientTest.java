@@ -35,7 +35,8 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 class HttpOsrmClientTest {
 
     private static final OsrmProperties PROPS =
-            new OsrmProperties("foot", Map.of("JP", "http://jp.osrm:5002/", "KR", ""));
+            new OsrmProperties("foot", Map.of("JP", "http://jp.osrm:5002/", "KR", ""),
+                    Map.of("KR", "http://kr.car:5003/"));
 
     private final RestClient.Builder builder = RestClient.builder();
     private final MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
@@ -64,7 +65,7 @@ class HttpOsrmClientTest {
         slow.start();
         try {
             OsrmProperties props = new OsrmProperties("foot",
-                    Map.of("JP", "http://127.0.0.1:" + slow.getAddress().getPort()));
+                    Map.of("JP", "http://127.0.0.1:" + slow.getAddress().getPort()), Map.of());
             GeoPoint tokyo = new GeoPoint(35.6812, 139.7671);
 
             HttpOsrmClient patient = new HttpOsrmClient(RestClient.builder(), props, 5);
@@ -111,6 +112,29 @@ class HttpOsrmClientTest {
         List<GeoPoint> route = client.route("JP", new GeoPoint(35.6, 139.7), new GeoPoint(35.61, 139.71));
 
         assertThat(route).containsExactly(new GeoPoint(35.6, 139.7), new GeoPoint(35.605, 139.705));
+    }
+
+    @Test
+    void carRoute는_차도_주소로_경유점을_모두_보내고_좌표를_lat_lng으로_돌려준다() {
+        server.expect(requestTo("http://kr.car:5003/route/v1/driving/"
+                        + "127.0000000,37.5000000;127.0100000,37.5100000;127.0200000,37.5200000"
+                        + "?overview=full&geometries=geojson"))
+                .andRespond(withSuccess("""
+                        {"code":"Ok","routes":[{"geometry":{"coordinates":[[127.0,37.5],[127.02,37.52]]}}]}
+                        """, MediaType.APPLICATION_JSON));
+
+        List<GeoPoint> route = client.carRoute("KR",
+                List.of(new GeoPoint(37.5, 127.0), new GeoPoint(37.51, 127.01), new GeoPoint(37.52, 127.02)));
+
+        assertThat(route).containsExactly(new GeoPoint(37.5, 127.0), new GeoPoint(37.52, 127.02));
+        server.verify();
+    }
+
+    @Test
+    void carRoute는_차도_주소가_없거나_점이_둘_미만이면_부르지_않고_빈_결과다() {
+        assertThat(client.carRoute("JP", List.of(new GeoPoint(35.6, 139.7), new GeoPoint(35.61, 139.71)))).isEmpty();
+        assertThat(client.carRoute("KR", List.of(new GeoPoint(37.5, 127.0)))).isEmpty();
+        server.verify();
     }
 
     @Test
@@ -302,7 +326,8 @@ class HttpOsrmClientTest {
 
     @Test
     void 차단은_OSRM_인스턴스마다_따로라_한_나라가_멈춰도_다른_나라는_부른다() {
-        OsrmProperties two = new OsrmProperties("foot", Map.of("JP", "http://jp.osrm:5002/", "KR", "http://kr.osrm:5001/"));
+        OsrmProperties two = new OsrmProperties("foot", Map.of("JP", "http://jp.osrm:5002/", "KR", "http://kr.osrm:5001/"),
+                Map.of());
         AtomicLong now = new AtomicLong(1_000_000L);
         HttpOsrmClient breaker = new HttpOsrmClient(builder.build(), two, now::get);
         GeoPoint a = new GeoPoint(35.0, 139.0);

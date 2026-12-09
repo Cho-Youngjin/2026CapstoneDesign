@@ -71,6 +71,20 @@ curl "http://localhost:5001/route/v1/foot/127.329145,37.545996;127.3098,37.5548?
 `code: "Ok"`와 함께 실제 도보 경로 좌표가 나오면 정상이다. (좌표 순서가
 `lng,lat`인 것에 주의 — GeoJSON 관례라 Google과 반대다.)
 
+## 탈것 구간용 차도 서버
+
+탈것 구간을 OSM 노선(지하철·버스)으로 잇지 못하면 차도 최단 경로로 잇는다
+(설계 `docs/superpowers/specs/2026-12-09-transit-matching-design.md`). 같은 한국
+데이터를 car 프로필로 전처리한 별도 인스턴스다.
+
+```bash
+bash setup-car.sh               # 최초 1회 — data-car/에 car 프로필 전처리
+docker compose up -d osrm-car   # http://localhost:5003
+```
+
+`server/.env`에 `OSRM_CAR_BASE_URL=http://localhost:5003`을 넣는다. 비워 두면 차도
+단계를 건너뛰고 직선으로 채운다.
+
 ## 실서버(Spring)에 연결할 때
 
 `server/`의 `route` 패키지(2026-10-04 이관)가 이 컨테이너를 그대로 호출한다. `server/.env`에
