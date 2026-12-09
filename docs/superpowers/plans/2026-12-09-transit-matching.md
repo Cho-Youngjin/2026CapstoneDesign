@@ -4,9 +4,9 @@
 
 **Goal:** 날짜별 발걸음 지도의 탈것 구간을 OSM 지하철·버스 노선(없으면 차도)을 따라 그리고, holdout 재생으로 탈것 오차를 다시 재서 발표 20쪽 숫자를 확인한다.
 
-**Architecture:** 서버 경로 복원에 새 방법 `transit`을 더해 기본값으로 삼는다. 걷기 구간은 직선, 탈것 구간은 `TransitReconstructor`가 노선(DB `transit_route` → `TransitGraph` 최단 경로) → 차도 OSRM(`carRoute`) → 직선 순서로 잇는다. 노선 데이터는 Overpass JSON을 `transit-import` 프로필로 DB에 넣는다. 연구 쪽은 설정 하나와 보고 모듈 하나를 더해 holdout 4세션을 다시 잰다.
+**Architecture:** 서버 경로 복원에 새 방법 `transit`을 더해 기본값으로 삼는다. 걷기 구간은 직선, 탈것 구간은 `TransitReconstructor`가 노선(DB `transit_route` → `TransitGraph` 최단 경로) → 차도 OSRM(`carRoute`) → 직선 순서로 잇는다. 노선 데이터는 OSRM과 같은 한국 PBF에서 pyosmium으로 뽑은 Overpass 응답 모양 JSON을 `transit-import` 프로필로 DB에 넣는다(공용 Overpass는 이 IP를 차단해 2026-12-09에 바꿈). 연구 쪽은 설정 하나와 보고 모듈 하나를 더해 holdout 4세션을 다시 잰다.
 
-**Tech Stack:** Spring Boot 3.5.3(Java 21, JPA, Flyway, PostgreSQL 16, Testcontainers), OSRM(Docker), Overpass API, Python 3(pandas, pytest).
+**Tech Stack:** Spring Boot 3.5.3(Java 21, JPA, Flyway, PostgreSQL 16, Testcontainers), OSRM(Docker), pyosmium(`osmium` 4.3.2, PBF 노선 추출), Python 3(pandas, pytest).
 
 **설계:** `docs/superpowers/specs/2026-12-09-transit-matching-design.md`
 
@@ -17,7 +17,7 @@
 - 커밋 메시지는 한국어, 이 저장소 형식(`feat(server): …`, `docs: …`, `research: …`). `Co-Authored-By`·Claude 같은 AI 표시 금지, 브랜치 이름에 AI 이름 금지. push는 사용자가 요청할 때만.
 - 서버 프로덕션 코드(`server/src/main/**`)에는 Spring 개념 설명 주석을 단다(CLAUDE.md). 테스트·앱·Python에는 적용하지 않는다.
 - 커밋하지 않는 것: `server/.env`, `research/data`, `research/results`, `osrm/data*`, `.venv`. 세션 좌표는 출력·커밋하지 않는다. 결과 문서에 노선 번호·이름을 적지 않는다(종류만).
-- 외부 다운로드(Geofabrik PBF, Overpass)는 사용자가 채팅으로 허락한 뒤에만 실행한다.
+- 외부 다운로드(Geofabrik PBF, PyPI 패키지)는 사용자가 채팅으로 허락한 뒤에만 실행한다. 공용 Overpass 서버는 쓰지 않는다(이 IP 차단).
 - 이 PC는 PowerShell을 쓴다. `.sh`는 Git Bash(`bash <파일>`)로 돈다. 8080은 예약될 때가 있어 로컬 서버는 18090을 쓴다.
 - Testcontainers 테스트(`*RepositoryTest`)는 Docker Desktop이 켜져 있어야 돈다.
 - 설계 값(그대로 쓴다):
@@ -60,7 +60,7 @@
 | `TransitImporter.java` (새) | 폴더의 JSON을 읽어 중복 없이 저장 |
 | `TransitImportRunner.java` (새) | `transit-import` 프로필에서 가져오기 후 종료 |
 
-그 밖: `server/src/main/resources/db/migration/V18__transit_route.sql`, `server/src/main/resources/application.yml`, `osrm/docker-compose.yml`, `osrm/setup-car.sh`, `osrm/transit/fetch.sh`, `osrm/.gitignore`, `osrm/README.md`, `docs/research/route-guide.md`, `app/lib/features/footsteps/trip/route_reconstruct_api.dart`(주석 한 줄), `research/experiments_transit.yaml`, `research/analysis/transit_report.py`, `research/tests/test_transit_report.py`, `docs/research/transit-matching-results.md`.
+그 밖: `server/src/main/resources/db/migration/V18__transit_route.sql`, `server/src/main/resources/application.yml`, `osrm/docker-compose.yml`, `osrm/setup-car.sh`, `osrm/transit/extract_pbf.py`, `osrm/transit/test_extract_pbf.py`, `osrm/.gitignore`, `osrm/README.md`, `docs/research/route-guide.md`, `app/lib/features/footsteps/trip/route_reconstruct_api.dart`(주석 한 줄), `research/experiments_transit.yaml`, `research/analysis/transit_report.py`, `research/tests/test_transit_report.py`, `docs/research/transit-matching-results.md`.
 
 테스트 `server/src/test/java/com/travelfootsteps/route/`: `HttpOsrmClientTest`(수정), `GeoMathTest`, `TransitGraphTest`, `TransitMatcherTest`, `TransitReconstructorTest`, `TransitRouteRepositoryTest`, `RouteReconstructionServiceTest`(수정), `ReconstructControllerTest`(수정), `TransitImportParserTest`, `TransitImporterTest`.
 
@@ -1248,7 +1248,8 @@ Expected: 컴파일 실패 — `TransitRoute`, `TransitRouteRepository`, `JpaTra
 
 ```sql
 -- 탈것 구간 노선 매칭(설계 2026-12-09)에 쓰는 OSM 노선(relation). 한 행이 노선 하나다.
--- TransitImporter가 Overpass JSON(osrm/transit/fetch.sh)을 읽어 채우고, 경로 복원은 읽기만 한다.
+-- TransitImporter가 노선 JSON(osrm/transit/extract_pbf.py가 PBF에서 뽑은 Overpass 응답 모양)을 읽어 채우고,
+-- 경로 복원은 읽기만 한다.
 -- geometry는 구성 way들의 좌표 JSON([[[lat,lng],…],…])이다. 노선 하나가 수만 점일 수 있어 text로 둔다.
 CREATE TABLE transit_route (
     osm_id      BIGINT PRIMARY KEY,
@@ -1785,7 +1786,8 @@ git commit -m "feat(server): 경로 복원에 transit 방법을 더하고 앱 �
 - Create: `server/src/main/java/com/travelfootsteps/route/TransitImporter.java`
 - Create: `server/src/main/java/com/travelfootsteps/route/TransitImportRunner.java`
 - Modify: `server/src/main/resources/application.yml`
-- Create: `osrm/transit/fetch.sh`
+- Create: `osrm/transit/extract_pbf.py`, `osrm/transit/test_extract_pbf.py`
+- Modify: `osrm/.gitignore`
 - Modify: `osrm/README.md`
 - Test: `server/src/test/java/com/travelfootsteps/route/TransitImportParserTest.java`, `server/src/test/java/com/travelfootsteps/route/TransitImporterTest.java`
 
@@ -2106,8 +2108,8 @@ public class TransitImportRunner implements ApplicationRunner {
 
 ```yaml
 
-# 노선 가져오기(transit-import 프로필, TransitImportRunner)가 읽는 Overpass JSON 폴더.
-# osrm/transit/fetch.sh가 채운다. 상대 경로는 server/에서 본 것이다.
+# 노선 가져오기(transit-import 프로필, TransitImportRunner)가 읽는 노선 JSON(Overpass 응답 모양) 폴더.
+# osrm/transit/extract_pbf.py가 채운다. 상대 경로는 server/에서 본 것이다.
 transit:
   import-dir: ${TRANSIT_IMPORT_DIR:../osrm/data-transit}
 ```
@@ -2117,65 +2119,186 @@ transit:
 Run: `.\gradlew.bat test --tests "com.travelfootsteps.route.TransitImportParserTest" --tests "com.travelfootsteps.route.TransitImporterTest"`
 Expected: PASS
 
-- [ ] **Step 6: 노선 받기 스크립트를 더한다**
+- [ ] **Step 6: PBF에서 노선을 뽑는 스크립트를 테스트부터 더한다**
 
-`osrm/transit/fetch.sh`:
+> 계획 변경(2026-12-09, 사용자 승인): 공용 Overpass 서버(overpass-api.de)가 이 IP를 영구 차단해(모든 요청에 HTTP 200 + `"error": "You are permanently banned…"`) Overpass 받기 대신 OSRM이 쓰는 같은 한국 PBF에서 pyosmium으로 뽑는다. 출력은 Overpass 응답 모양이라 위 파서·가져오기는 그대로다. 실제 한국 PBF(약 293MB)에서 약 50초, 철도 318개·버스 3040개, 합계 약 85MB였다.
 
-```bash
-#!/usr/bin/env bash
-# OSM 노선(relation)을 Overpass API에서 받아 osrm/data-transit/에 저장한다(설계 2026-12-09 3-2). 서버를
-# transit-import 프로필로 띄우면 이 폴더를 읽어 transit_route 표에 넣는다. 외부 다운로드라 사람이 실행한다.
-#
-# 실행(osrm/에서): bash transit/fetch.sh [남 서 북 동]   (정수 도, 기본은 한국 전체 33 124 39 132)
-#   - 철도(지하철·철도·경전철·트램·모노레일): 사각형 하나로 한 번
-#   - 버스: 1도 × 1도 칸으로 나눠 받는다(한 번에 받으면 Overpass 시간 제한에 걸린다). 칸 경계 노선은 여러 파일에
-#     겹치고, 가져올 때 osm_id로 하나만 남긴다.
-# out geom은 사각형으로 자르지 않은 노선 전체 좌표를 준다. Overpass 공용 서버는 연속 요청을 막으므로 요청 사이에
-# 10초 쉰다. 이미 받은 파일은 건너뛰므로 중간에 끊기면 다시 실행하면 된다.
-set -euo pipefail
+이 스크립트는 pyosmium(`pip install osmium`, 4.3.2에서 확인)이 필요하다. 원래 폴더의 연구 가상환경에 이미 설치돼 있다. 테스트는 작업 폴더 루트(`C:\Users\조영진\OneDrive\Desktop\tf-transit`)에서 `..\travel-footsteps\research\.venv\Scripts\python.exe -m pytest osrm\transit\test_extract_pbf.py -q -p no:cacheprovider`로 돈다.
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-OUT_DIR="$SCRIPT_DIR/../data-transit"
-API="${OVERPASS_URL:-https://overpass-api.de/api/interpreter}"
-S="${1:-33}"; W="${2:-124}"; N="${3:-39}"; E="${4:-132}"
+`osrm/transit/test_extract_pbf.py`:
 
-mkdir -p "$OUT_DIR"
+```python
+import json
 
-fetch() {  # fetch <파일 이름> <Overpass QL>
-  local out="$OUT_DIR/$1"
-  if [ -s "$out" ]; then
-    echo "==> $1 이미 있음, 건너뜀"
-    return
-  fi
-  echo "==> $1 받는 중..."
-  curl -fsS --retry 3 --retry-delay 30 --data-urlencode "data=$2" "$API" -o "$out.part"
-  mv "$out.part" "$out"
-  sleep 10
-}
+import extract_pbf
 
-fetch "rail-$S-$W-$N-$E.json" \
-  "[out:json][timeout:900];relation[\"type\"=\"route\"][\"route\"~\"^(subway|train|light_rail|tram|monorail)\$\"]($S,$W,$N,$E);out geom;"
+OSM = """<?xml version='1.0' encoding='UTF-8'?>
+<osm version="0.6">
+  <node id="1" version="1" lat="37.5" lon="127.0"/>
+  <node id="2" version="1" lat="37.51" lon="127.02"/>
+  <node id="3" version="1" lat="37.49" lon="127.03"/>
+  <way id="10" version="1"><nd ref="1"/><nd ref="2"/></way>
+  <way id="11" version="1"><nd ref="2"/><nd ref="99"/><nd ref="3"/></way>
+  <way id="12" version="1"><nd ref="1"/><nd ref="3"/></way>
+  <relation id="100" version="1">
+    <member type="way" ref="10" role=""/>
+    <member type="node" ref="1" role="stop"/>
+    <member type="way" ref="11" role="platform"/>
+    <member type="way" ref="404" role=""/>
+    <tag k="type" v="route"/><tag k="route" v="subway"/><tag k="ref" v="2"/><tag k="name" v="2호선"/>
+  </relation>
+  <relation id="101" version="1">
+    <member type="way" ref="12" role=""/>
+    <tag k="type" v="route"/><tag k="route" v="bus"/><tag k="ref" v="472"/>
+  </relation>
+  <relation id="102" version="1">
+    <member type="way" ref="12" role=""/>
+    <tag k="type" v="route"/><tag k="route" v="hiking"/>
+  </relation>
+  <relation id="103" version="1">
+    <member type="way" ref="12" role=""/>
+    <tag k="type" v="route_master"/><tag k="route" v="bus"/>
+  </relation>
+</osm>
+"""
 
-for ((lat = S; lat < N; lat++)); do
-  for ((lng = W; lng < E; lng++)); do
-    fetch "bus-$lat-$lng.json" \
-      "[out:json][timeout:900];relation[\"type\"=\"route\"][\"route\"=\"bus\"]($lat,$lng,$((lat + 1)),$((lng + 1)));out geom;"
-  done
-done
 
-echo "==> 완료: $OUT_DIR"
+def test_extract_writes_overpass_shaped_rail_and_bus_files(tmp_path):
+    # tmp_path는 Windows에서 사용자 이름(한글)이 든 경로라, ASCII 밖 경로를 여는 것도 함께 확인한다
+    src = tmp_path / "mini.osm"
+    src.write_text(OSM, encoding="utf-8")
+
+    counts = extract_pbf.extract(str(src), tmp_path / "out")
+
+    assert counts == {"rail": 1, "bus": 1}
+    rail = json.loads((tmp_path / "out" / "rail.json").read_text(encoding="utf-8"))["elements"]
+    bus = json.loads((tmp_path / "out" / "bus.json").read_text(encoding="utf-8"))["elements"]
+    assert [r["id"] for r in rail] == [100]
+    assert [r["id"] for r in bus] == [101]
+    r = rail[0]
+    assert r["type"] == "relation"
+    assert r["tags"] == {"type": "route", "route": "subway", "ref": "2", "name": "2호선"}
+    # 정류장 node 멤버와 PBF에 없는 way(404)는 빠지고, 역할은 그대로 싣는다(승강장 거르기는 서버 파서 몫).
+    # PBF에 없는 노드(99)는 Overpass처럼 null이다.
+    assert r["members"] == [
+        {"type": "way", "ref": 10, "role": "",
+         "geometry": [{"lat": 37.5, "lon": 127.0}, {"lat": 37.51, "lon": 127.02}]},
+        {"type": "way", "ref": 11, "role": "platform",
+         "geometry": [{"lat": 37.51, "lon": 127.02}, None, {"lat": 37.49, "lon": 127.03}]},
+    ]
 ```
+
+실패를 확인한다(Expected: `ModuleNotFoundError: No module named 'extract_pbf'`). 그다음 `osrm/transit/extract_pbf.py`:
+
+```python
+"""OSM PBF에서 대중교통 노선(relation)을 뽑아 Overpass JSON(out geom) 모양으로 쓴다(설계 2026-12-09 3-2).
+
+서버를 transit-import 프로필로 띄우면 출력 폴더의 *.json을 읽어 transit_route 표에 넣는다(TransitImportParser는
+Overpass 응답 모양을 읽는다). 공용 Overpass 서버 대신 OSRM이 쓰는 것과 같은 PBF에서 뽑으므로 외부 요청이 없고,
+노선과 도로 데이터의 날짜가 같다.
+
+사용(osrm/에서): python transit/extract_pbf.py [PBF] [출력 폴더]
+  기본: data/south-korea.osm.pbf → data-transit/   (PBF는 setup.sh가 받는다)
+필요: pip install osmium   (pyosmium)
+
+출력: rail.json(지하철·철도·경전철·트램·모노레일), bus.json(버스). 각 노선은
+  {"type":"relation","id":…,"tags":{…},"members":[{"type":"way","ref":…,"role":…,"geometry":[{"lat":…,"lon":…}|null,…]}]}
+way 멤버만 싣는다(정류장 node는 매칭에 쓰지 않는다). PBF에 없는 노드는 Overpass처럼 null이다.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import osmium
+
+RAIL_MODES = {"subway", "train", "light_rail", "tram", "monorail"}
+MODES = RAIL_MODES | {"bus"}
+
+
+def read_routes(data: bytes, fmt: str) -> list[dict]:
+    """1단계: type=route이고 route가 MODES인 relation의 태그와 way 멤버(순서 그대로)."""
+    routes = []
+    for r in osmium.FileProcessor(osmium.io.FileBuffer(data, fmt), osmium.osm.RELATION):
+        if r.tags.get("type") != "route" or r.tags.get("route") not in MODES:
+            continue
+        members = [{"type": "way", "ref": m.ref, "role": m.role} for m in r.members if m.type == "w"]
+        routes.append({"type": "relation", "id": r.id, "tags": dict(r.tags), "members": members})
+    return routes
+
+
+class _WayGeometry(osmium.SimpleHandler):
+    """2단계: 필요한 way만 노드 좌표 목록으로. 노드 위치는 pyosmium의 위치 색인이 채운다(locations=True)."""
+
+    def __init__(self, wanted: set[int]):
+        super().__init__()
+        self.wanted = wanted
+        self.geometry: dict[int, list] = {}
+
+    def way(self, w):
+        if w.id not in self.wanted:
+            return
+        self.geometry[w.id] = [
+            {"lat": round(n.lat, 7), "lon": round(n.lon, 7)} if n.location.valid() else None for n in w.nodes
+        ]
+
+
+def extract(pbf: str, out_dir: Path) -> dict[str, int]:
+    """PBF(.osm.pbf, 테스트는 .osm)에서 노선을 뽑아 out_dir/rail.json, out_dir/bus.json에 쓰고 파일별 노선 수를 돌려준다.
+
+    libosmium은 Windows에서 한글처럼 ASCII 밖 문자가 든 경로를 열지 못하므로, 파일은 파이썬으로 읽어 메모리 버퍼로
+    넘긴다(한국 PBF 약 300MB).
+    """
+    data = Path(pbf).read_bytes()
+    fmt = Path(pbf).suffix.lstrip(".")
+    routes = read_routes(data, fmt)
+    handler = _WayGeometry({m["ref"] for r in routes for m in r["members"]})
+    handler.apply_buffer(data, fmt, locations=True)
+    for r in routes:
+        r["members"] = [dict(m, geometry=handler.geometry[m["ref"]]) for m in r["members"] if m["ref"] in handler.geometry]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    counts = {}
+    for name, keep in (("rail", RAIL_MODES), ("bus", {"bus"})):
+        part = [r for r in routes if r["tags"]["route"] in keep]
+        with open(out_dir / f"{name}.json", "w", encoding="utf-8") as f:
+            json.dump({"elements": part}, f, ensure_ascii=False, separators=(",", ":"))
+        counts[name] = len(part)
+    return counts
+
+
+def main(argv=None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    args = sys.argv[1:] if argv is None else argv
+    here = Path(__file__).resolve().parent
+    pbf = args[0] if len(args) > 0 else str(here.parent / "data" / "south-korea.osm.pbf")
+    out_dir = Path(args[1]) if len(args) > 1 else here.parent / "data-transit"
+    counts = extract(pbf, out_dir)
+    print(f"==> 완료: 철도 {counts['rail']}개, 버스 {counts['bus']}개 → {out_dir}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+```
+
+Run: `..\travel-footsteps\research\.venv\Scripts\python.exe -m pytest osrm\transit\test_extract_pbf.py -q -p no:cacheprovider`
+Expected: `1 passed`. (`-p no:cacheprovider`는 `osrm/transit/`에 `.pytest_cache`가 생기지 않게 한다. `__pycache__`가 생기면 커밋하지 않는다.)
+
+`osrm/.gitignore` 끝에 `__pycache__/`를 더한다.
 
 `osrm/README.md`의 Task 1에서 더한 `## 탈것 구간용 차도 서버` 섹션 뒤에 넣는다.
 
 ```markdown
 ## 탈것 구간용 노선 데이터
 
-탈것 구간은 OSM 노선(지하철·철도·버스 relation)을 따라 그린다. Overpass에서 받아
-서버 DB(`transit_route`)에 넣는다.
+탈것 구간은 OSM 노선(지하철·철도·버스 relation)을 따라 그린다. `setup.sh`가 받은 같은
+한국 PBF에서 노선을 뽑아(외부 요청 없음) 서버 DB(`transit_route`)에 넣는다.
 
 ```bash
-bash transit/fetch.sh     # data-transit/에 노선 JSON(철도 1개 + 버스 1도 칸마다 1개)
+pip install osmium                 # pyosmium, 처음 한 번
+python transit/extract_pbf.py      # data/south-korea.osm.pbf → data-transit/rail.json, bus.json (1분 안팎)
 ```
 
 ```powershell
@@ -2183,7 +2306,8 @@ bash transit/fetch.sh     # data-transit/에 노선 JSON(철도 1개 + 버스 1�
 $env:SPRING_PROFILES_ACTIVE = "local,transit-import"; .\gradlew.bat bootRun
 ```
 
-노선이 바뀌었다 싶으면 `data-transit/`을 지우고 다시 받아 가져오면 같은 노선은 덮어쓴다.
+PBF를 새로 받았으면 다시 뽑아 가져온다. 같은 노선(osm_id)은 덮어쓴다. 공용 Overpass 서버는
+쓰지 않는다(연속 요청을 막고, 이 저장소에서 쓰던 IP는 차단됐다).
 
 ```
 
@@ -2195,8 +2319,8 @@ Expected: PASS(`TransitImportRunner`는 `transit-import` 프로필이 아니라 
 - [ ] **Step 8: 커밋한다**
 
 ```powershell
-git add server/src/main/java/com/travelfootsteps/route/TransitImportParser.java server/src/main/java/com/travelfootsteps/route/TransitImporter.java server/src/main/java/com/travelfootsteps/route/TransitImportRunner.java server/src/main/resources/application.yml server/src/test/java/com/travelfootsteps/route/TransitImportParserTest.java server/src/test/java/com/travelfootsteps/route/TransitImporterTest.java osrm/transit/fetch.sh osrm/README.md
-git commit -m "feat(server): Overpass 노선 JSON을 transit_route에 넣는 가져오기를 더한다 - transit-import 프로필로 띄우면 data-transit/의 파일을 읽어 정류장·승강장을 뺀 선로·도로 way만 저장하고 끝난다. 칸 경계에 겹친 노선은 osm_id로 하나만. 받기는 osrm/transit/fetch.sh"
+git add server/src/main/java/com/travelfootsteps/route/TransitImportParser.java server/src/main/java/com/travelfootsteps/route/TransitImporter.java server/src/main/java/com/travelfootsteps/route/TransitImportRunner.java server/src/main/resources/application.yml server/src/test/java/com/travelfootsteps/route/TransitImportParserTest.java server/src/test/java/com/travelfootsteps/route/TransitImporterTest.java osrm/transit/extract_pbf.py osrm/transit/test_extract_pbf.py osrm/.gitignore osrm/README.md
+git commit -m "feat(server): OSM 노선을 transit_route에 넣는 가져오기를 더한다 - transit-import 프로필로 띄우면 data-transit/의 Overpass 모양 JSON을 읽어 정류장·승강장을 뺀 선로·도로 way만 저장하고 끝난다. 겹친 노선은 osm_id로 하나만. 노선 JSON은 osrm/transit/extract_pbf.py가 OSRM과 같은 한국 PBF에서 뽑는다(공용 Overpass는 이 IP를 차단)"
 ```
 
 ---
@@ -2407,7 +2531,7 @@ git commit -m "research: transit 재검증 설정과 보고를 더한다 - holdo
 
 ### Task 9: 실제 데이터로 재검증하고 결과를 남긴다
 
-이 태스크는 외부 다운로드와 로컬 서버 실행이 들어 있다. 각 다운로드 단계 앞에서 사용자에게 파일·출처·크기를 말하고 허락을 받는다. 좌표는 출력하지 않는다.
+이 태스크는 외부 다운로드(PBF)와 로컬 서버 실행이 들어 있다. 다운로드 앞에서 사용자에게 파일·출처·크기를 말하고 허락을 받는다(2026-12-09 채팅에서 허락받음). 좌표는 출력하지 않는다.
 
 **Files:**
 - Create: `docs/research/transit-matching-results.md`
@@ -2427,16 +2551,18 @@ curl.exe -s "http://localhost:5003/route/v1/driving/126.9780,37.5665;126.9900,37
 
 Expected: 마지막 응답에 `"code":"Ok"`.
 
-- [ ] **Step 2: (허락 받고) 노선을 받는다**
+> 실행 메모(2026-12-09): Docker는 한글 경로 바인드가 불안정해 이 PC에서는 기존 도보 OSRM(`osrm-kr`, 5001)이 `C:\tfbuild\osrm\data`를 쓴다. 차도는 같은 PBF를 `C:\tfbuild\osrm\data-car`에 전처리해 `docker run -d --name osrm-car -p 5003:5000 -v "C:/tfbuild/osrm/data-car:/data" osrm/osrm-backend osrm-routed --algorithm mld /data/south-korea.osrm`로 띄웠다(새 다운로드 없음). 위 명령과 같은 결과다.
 
-허락 문구 예: "Overpass 공용 서버에서 한국 전체 철도·버스 노선 relation(JSON, 철도 1개 + 버스 1도 칸 48개, 합계 수백 MB 예상)을 osrm/data-transit/에 받아도 될까요? 요청 사이 10초씩 쉬어 30분 안팎 걸립니다."
+- [ ] **Step 2: PBF에서 노선을 뽑는다**
+
+외부 요청 없음(Step 1의 PBF를 쓴다).
 
 ```powershell
 cd C:\Users\조영진\OneDrive\Desktop\tf-transit\osrm
-bash transit/fetch.sh
+..\..\travel-footsteps\research\.venv\Scripts\python.exe transit\extract_pbf.py
 ```
 
-Expected: `==> 완료`. 실패한 칸은 다시 실행하면 이어 받는다.
+Expected: `==> 완료: 철도 N개, 버스 M개`(2026-12-09 PBF 기준 철도 318·버스 3040). 이 PC에서는 PBF가 `C:\tfbuild\osrm\data`에 있으므로 `transit\extract_pbf.py C:\tfbuild\osrm\data\south-korea.osm.pbf C:\tfbuild\osrm\data-transit`로 뽑고 Step 3에서 `$env:TRANSIT_IMPORT_DIR = "C:/tfbuild/osrm/data-transit"`를 준다.
 
 - [ ] **Step 3: 노선을 DB에 넣는다**
 

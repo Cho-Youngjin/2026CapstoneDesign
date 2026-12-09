@@ -47,10 +47,11 @@ Overpass에서 받은 OSM 노선(relation)에 붙였다. 지하철·버스 각 1
 
 ### 3-2. 임포트
 
-- `osrm/transit/fetch.sh`가 Overpass에서 한국 노선을 `out geom`으로 받아 `osrm/data-transit/*.json`에 저장한다(git 제외).
-  `osrm/data/`는 "지우고 setup.sh 다시"가 갱신 방법이라 노선 파일을 같이 두지 않는다.
-  철도(`subway|train|light_rail|tram|monorail`)는 한 번에, 버스는 시·도 단위 사각형으로 나눠 받는다(전국 한 번은 시간 초과).
-  외부 다운로드라 사람이 실행한다.
+- `osrm/transit/extract_pbf.py`(pyosmium)가 OSRM이 쓰는 같은 한국 PBF(`osrm/data/south-korea.osm.pbf`)에서 노선
+  relation을 뽑아 Overpass `out geom` 응답 모양으로 `osrm/data-transit/rail.json`·`bus.json`에 쓴다(git 제외). 외부 요청이
+  없고 노선과 도로 데이터의 날짜가 같다. `osrm/data/`는 "지우고 setup.sh 다시"가 갱신 방법이라 노선 파일을 같이 두지 않는다.
+  처음에는 공용 Overpass에서 받으려 했으나 overpass-api.de가 이 IP를 영구 차단해(2026-12-09, HTTP 200에 오류 본문)
+  PBF 추출로 바꿨다. 2026-12-09 PBF 기준 철도 318개·버스 3040개, 약 50초.
 - 서버를 `transit-import` 프로필로 실행하면 `TransitImportRunner`가 지정한 폴더의 JSON을 읽어 `transit_route`에
   넣는다. 같은 `osm_id`는 덮어쓴다. 여러 파일에 같은 relation이 있어도 한 행이다.
 
@@ -158,6 +159,7 @@ Overpass에서 받은 OSM 노선(relation)에 붙였다. 지하철·버스 각 1
 - `RouteReconstructionService`: `transit`에서 걷기 직선·탈것 노선, 방법을 안 보내면 `transit`, 정차 `still`과 탈것 앞
   10분 공백을 탈것 구간에 넣음(다른 방법은 예전처럼 자름)
 - 임포트: 작은 Overpass JSON 예시 → 행 변환, 정류장·승강장 멤버 제외, 같은 relation 중복 제거
+- 추출: 작은 OSM XML 예시 → rail.json·bus.json(노선 종류 거르기, way 멤버만, 없는 노드는 null, 한글 경로 열기)
 - 연구: `build_requests`가 `transit`을 그대로 보냄
 
 ## 7. 성공 기준
