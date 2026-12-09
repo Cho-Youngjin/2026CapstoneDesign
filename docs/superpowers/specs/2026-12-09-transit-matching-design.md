@@ -47,7 +47,8 @@ Overpass에서 받은 OSM 노선(relation)에 붙였다. 지하철·버스 각 1
 
 ### 3-2. 임포트
 
-- `osrm/transit/fetch.sh`가 Overpass에서 한국 노선을 `out geom`으로 받아 `osrm/data/transit/*.json`에 저장한다(git 제외).
+- `osrm/transit/fetch.sh`가 Overpass에서 한국 노선을 `out geom`으로 받아 `osrm/data-transit/*.json`에 저장한다(git 제외).
+  `osrm/data/`는 "지우고 setup.sh 다시"가 갱신 방법이라 노선 파일을 같이 두지 않는다.
   철도(`subway|train|light_rail|tram|monorail`)는 한 번에, 버스는 시·도 단위 사각형으로 나눠 받는다(전국 한 번은 시간 초과).
   외부 다운로드라 사람이 실행한다.
 - 서버를 `transit-import` 프로필로 실행하면 `TransitImportRunner`가 지정한 폴더의 JSON을 읽어 `transit_route`에
@@ -78,15 +79,26 @@ Overpass에서 받은 OSM 노선(relation)에 붙였다. 지하철·버스 각 1
 하차 지점 근처다.
 가운데 점은 정확도 25m 이하만 경유 근거로 쓴다.
 
+`transit`에서만 탈것 구간을 이렇게 넓힌다(다른 방법은 지금 그대로라 예전 연구 결과가 바뀌지 않는다).
+
+- **정차 이어 붙이기:** 두 `vehicle` 점 사이에 `walking` 없이 낀 점(`still`·`unknown`·`otherMotion`·상태 없음)은 탈것으로
+  본다. holdout 지하철 세션(20261204-090454)은 열차가 역에 선 동안 `still`이 두 번 찍혀, 그대로 두면 탈것 구간이 둘로
+  쪼개진다. 탑승 전·하차 뒤의 `still`(정류장에서 기다림)은 바꾸지 않는다.
+- **끊김 이어 붙이기:** 10분 넘는 공백이라도 공백 뒤 첫 점이 `vehicle`이면 자르지 않고 탈것 구간에 넣는다. 공백 앞 점이
+  탑승 점이 된다. holdout 지하철 세션(20261204-135842)은 탑승 직후 11분 동안 측위가 없어, 그대로 두면 탑승 앞부분이
+  노선이 아닌 `estimated`(도보 최단 경로)로 그려진다.
+
 ### 4-3. 노선 고르기 (`TransitMatcher`)
 
-1. 구간 점들의 사각형을 1km 넓혀 겹치는 노선을 가져온다. `TransitMatcher`는 JPA 저장소를 직접 쓰지 않고
-   `TransitRouteLookup` 인터페이스(사각형 → 노선 목록)를 쓴다. 운영 구현은 `TransitRouteRepository`를 감싼
+1. 노선 사각형을 600m 넓혔을 때 탑승 점과 하차 점을 둘 다 품는 노선만 가져온다(두 끝이 모두 노선 가까이 있어야 하므로,
+   서울처럼 버스 노선이 수백 개인 곳에서도 후보가 적다). `TransitMatcher`는 JPA 저장소를 직접 쓰지 않고
+   `TransitRouteLookup` 인터페이스(두 점 + 여유 → 노선 목록)를 쓴다. 운영 구현은 `TransitRouteRepository`를 감싼
    `JpaTransitRouteLookup`이고, 테스트는 메모리 구현을 넣는다.
 2. 노선마다 `TransitGraph`를 만든다. 좌표를 소수 6자리로 반올림해 같은 점을 한 노드로 보고, way의 이웃 점끼리 양방향
    간선(길이 = 하버사인 거리)을 잇는다.
 3. 탑승 점·하차 점에서 가장 가까운 노드를 찾는다. 탈락 조건:
-   - 철도: 둘 중 하나라도 노선까지 600m 초과
+   - 철도: 둘 중 하나라도 노선까지 600m 초과, 또는 탑승·하차 점 사이 직선거리가 500m 미만(한 정거장은 약 1km다.
+     짧은 탈것 구간은 걷기 판정이 흔들린 경우가 많고, 역 출구에서 선로까지 최대 600m를 오가는 선이 튀어 보인다)
    - 버스: 둘 중 하나라도 150m 초과
    - 두 노드가 같다
 4. 다익스트라로 두 노드 사이 경로를 구한다. 이어지지 않으면 탈락이다.
@@ -98,7 +110,8 @@ Overpass에서 받은 OSM 노선(relation)에 붙였다. 지하철·버스 각 1
 - 노선을 찾으면: `[탑승 점, 노선 경로 노드들…, 하차 점]`, `fallback=false`, `transit` 칸 채움
 - 없으면: 차도 OSRM을 `[탑승 점, 가운데 좋은 측위들, 하차 점]` 경유로 부른다. 성공하면 그 선, `transit=null`.
   지금 `OsrmClient.route`는 두 점만 받고 도보 주소만 쓰므로, 경유점 목록을 받는 `carRoute(country, waypoints)`를
-  더한다(기본 구현은 빈 목록 — 기존 가짜 클라이언트가 그대로 컴파일된다).
+  더한다(기본 구현은 빈 목록 — 기존 가짜 클라이언트가 그대로 컴파일된다). 경유점은 양 끝을 포함해 최대 25개이고,
+  가운데 점이 더 많으면 고르게 솎는다.
 - 차도 주소가 없거나 실패하면: 직선, `fallback=true`
 
 ### 4-5. 오류 처리
@@ -110,8 +123,9 @@ Overpass에서 받은 OSM 노선(relation)에 붙였다. 지하철·버스 각 1
 ### 4-6. 바뀌는 코드
 
 - 새 클래스(`route` 패키지): `TransitRoute`(엔티티), `TransitRouteRepository`, `TransitRouteLookup`·
-  `JpaTransitRouteLookup`, `TransitGraph`, `TransitMatcher`, `TransitReconstructor`, `TransitImportRunner`,
-  `TransitInfo`(응답 칸)
+  `JpaTransitRouteLookup`, `TransitLine`(조회한 노선 값), `TransitGraph`, `TransitMatcher`, `TransitReconstructor`,
+  `TransitImportParser`·`TransitImporter`·`TransitImportRunner`, `TransitInfo`(응답 칸)
+- `GeoMath`에 점-선분·점-꺾은선 거리
 - 수정: `ReconstructMethod`(`TRANSIT`), `RouteReconstructionService`(기본값, `methodFor`, 구간에 `transit` 칸),
   `RouteSegment`, `OsrmClient`·`HttpOsrmClient`·`OsrmProperties`(car 주소, `carRoute`)
 - `V18__transit_route.sql`, `application.yml`
@@ -120,15 +134,18 @@ Overpass에서 받은 OSM 노선(relation)에 붙였다. 지하철·버스 각 1
 
 ## 5. 수치 재검증 (연구)
 
-- `research/analysis/reconstruct.py`는 방법 이름을 서버에 넘기므로 `transit`을 받게 한다.
+- `research/analysis/reconstruct.py`는 방법 이름을 그대로 서버에 넘기므로 고칠 것이 없다. 설정 `research/experiments_transit.yaml`과
+  보고 `research/analysis/transit_report.py`(세션 × 방법 P95 표, 탈것 구간을 이은 방식)를 더한다.
 - 최종 holdout 4세션(`20261203-072017`, `20261203-130325`(버스), `20261204-090454`(지하철), `20261204-135842`)의
   강화학습 모델 재생(`q_table-os-table=fixed_since_sq_retry_l0.7_e5-ttff0`)을 `transit`과 `osrm_match_radius`로 복원해
   `path_metrics`로 걷기·탈것 P95를 비교한다. 오차는 지금처럼 정답 경로에 대해 잰다.
 - 세션 데이터와 재생 결과(`research/data`, `research/results`)는 git 밖이라 원래 작업 폴더에만 있다. 평가는 그 폴더의
   재생 결과를 읽고, 이 브랜치로 띄운 로컬 서버(`transit_route` 임포트 완료, 차도 OSRM 켬)에 보낸다.
 - 발표 분석과 다른 점: 탈것 구간을 사람이 누른 표시가 아니라 모델의 `vehicle` 표시로 나눈다.
-- 결과는 `docs/research/transit-matching-results.md`에 세션별(고른 노선 mode·ref, 탈것 P95, 발표 숫자와 차이)로 남긴다.
+- 결과는 `docs/research/transit-matching-results.md`에 세션별(탈것 구간을 이은 방식 — 지하철·버스 노선·차도·직선,
+  탈것 P95, 발표 숫자와 차이)로 남긴다. 노선 번호·이름은 사는 곳과 통학 경로가 드러나므로 문서에 적지 않고 화면으로만 본다.
   발표 숫자와 다르면 실제 값으로 발표 20쪽을 고친다.
+- 비교 방법은 `local_straight`(발표의 "직선"), `osrm_match_radius`(지금 앱 기본값), `hybrid`(지난 평가), `transit`이다.
 
 ## 6. 테스트
 
@@ -138,7 +155,8 @@ Overpass에서 받은 OSM 노선(relation)에 붙였다. 지하철·버스 각 1
 - `TransitGraph`: 노드 합치기, 다익스트라, 끊긴 그래프
 - `TransitMatcher`: 지하철·버스 노선이 함께 있을 때 가운데 측위 유무로 맞는 쪽을 고름, 600m·150m·평균 거리 탈락, 후보 없음
 - `TransitReconstructor`: 노선 → 차도 → 직선 순서의 fallback
-- `RouteReconstructionService`: `transit`에서 걷기 직선·탈것 노선, 방법을 안 보내면 `transit`
+- `RouteReconstructionService`: `transit`에서 걷기 직선·탈것 노선, 방법을 안 보내면 `transit`, 정차 `still`과 탈것 앞
+  10분 공백을 탈것 구간에 넣음(다른 방법은 예전처럼 자름)
 - 임포트: 작은 Overpass JSON 예시 → 행 변환, 정류장·승강장 멤버 제외, 같은 relation 중복 제거
 - 연구: `build_requests`가 `transit`을 그대로 보냄
 
