@@ -2208,7 +2208,9 @@ way 멤버만 싣는다(정류장 node는 매칭에 쓰지 않는다). PBF에 �
 from __future__ import annotations
 
 import json
+import os
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 import osmium
@@ -2217,10 +2219,21 @@ RAIL_MODES = {"subway", "train", "light_rail", "tram", "monorail"}
 MODES = RAIL_MODES | {"bus"}
 
 
-def read_routes(data: bytes, fmt: str) -> list[dict]:
+@contextmanager
+def _in_dir(path: Path):
+    """잠깐 현재 폴더를 path로 바꾼다(끝나면 되돌린다)."""
+    old = os.getcwd()
+    os.chdir(path)
+    try:
+        yield
+    finally:
+        os.chdir(old)
+
+
+def read_routes(pbf: str) -> list[dict]:
     """1단계: type=route이고 route가 MODES인 relation의 태그와 way 멤버(순서 그대로)."""
     routes = []
-    for r in osmium.FileProcessor(osmium.io.FileBuffer(data, fmt), osmium.osm.RELATION):
+    for r in osmium.FileProcessor(pbf, osmium.osm.RELATION):
         if r.tags.get("type") != "route" or r.tags.get("route") not in MODES:
             continue
         members = [{"type": "way", "ref": m.ref, "role": m.role} for m in r.members if m.type == "w"]
@@ -2247,14 +2260,15 @@ class _WayGeometry(osmium.SimpleHandler):
 def extract(pbf: str, out_dir: Path) -> dict[str, int]:
     """PBF(.osm.pbf, 테스트는 .osm)에서 노선을 뽑아 out_dir/rail.json, out_dir/bus.json에 쓰고 파일별 노선 수를 돌려준다.
 
-    libosmium은 Windows에서 한글처럼 ASCII 밖 문자가 든 경로를 열지 못하므로, 파일은 파이썬으로 읽어 메모리 버퍼로
-    넘긴다(한국 PBF 약 300MB).
+    libosmium은 Windows에서 한글처럼 ASCII 밖 문자가 든 경로를 열지 못한다(파일 이름 자체만 ASCII면 된다). 그래서
+    PBF가 있는 폴더로 잠깐 옮겨 가 파일 이름만으로 연다. 메모리 버퍼로 넘기는 방법은 한국 PBF에서 10배 넘게 느렸다.
     """
-    data = Path(pbf).read_bytes()
-    fmt = Path(pbf).suffix.lstrip(".")
-    routes = read_routes(data, fmt)
-    handler = _WayGeometry({m["ref"] for r in routes for m in r["members"]})
-    handler.apply_buffer(data, fmt, locations=True)
+    src = Path(pbf).resolve()
+    out_dir = Path(out_dir).resolve()
+    with _in_dir(src.parent):
+        routes = read_routes(src.name)
+        handler = _WayGeometry({m["ref"] for r in routes for m in r["members"]})
+        handler.apply_file(src.name, locations=True)
     for r in routes:
         r["members"] = [dict(m, geometry=handler.geometry[m["ref"]]) for m in r["members"] if m["ref"] in handler.geometry]
     out_dir.mkdir(parents=True, exist_ok=True)
