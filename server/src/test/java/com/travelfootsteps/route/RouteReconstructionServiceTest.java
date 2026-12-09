@@ -379,4 +379,44 @@ class RouteReconstructionServiceTest {
         assertThat(RouteReconstructionService.kinds(run, true)).containsExactly(w, v, v, v, v, w, w, v, w);
         assertThat(RouteReconstructionService.kinds(run, false)).containsExactly(w, v, w, w, v, w, w, v, w);
     }
+
+    @Test
+    void kinds는_탈것_사이에_낀_머문_곳을_탈것으로_바꾸지_않고_이어_붙이기도_거기서_끊는다() {
+        for (String stayState : new String[] {"still", null}) {
+            List<Waypoint> run = List.of(
+                    new Waypoint(0, 0, at(0, 0), 5.0, null, "vehicle"),
+                    new Waypoint(1000, 3_600_000, at(100, 0), 50.0, null, stayState),
+                    new Waypoint(3_601_000, 3_601_000, at(200, 0), 5.0, null, "vehicle"),
+                    new Waypoint(3_602_000, 3_602_000, at(210, 0), 5.0, null, "still"),
+                    new Waypoint(3_603_000, 3_603_000, at(220, 0), 5.0, null, "vehicle"));
+
+            assertThat(RouteReconstructionService.kinds(run, true)).containsExactly(
+                    SegmentKind.VEHICLE, SegmentKind.WALK, SegmentKind.VEHICLE, SegmentKind.VEHICLE, SegmentKind.VEHICLE);
+        }
+    }
+
+    @Test
+    void kinds는_점_하나짜리_still이_두_탈것_사이에_끼면_여전히_탈것으로_이어_붙인다() {
+        List<Waypoint> run = List.of(
+                new Waypoint(0, 0, at(0, 0), 5.0, null, "vehicle"),
+                new Waypoint(1000, 1000, at(100, 0), 5.0, null, "still"),
+                new Waypoint(2000, 2000, at(200, 0), 5.0, null, null),
+                new Waypoint(3000, 3000, at(300, 0), 5.0, null, "vehicle"));
+
+        assertThat(RouteReconstructionService.kinds(run, true)).containsExactly(
+                SegmentKind.VEHICLE, SegmentKind.VEHICLE, SegmentKind.VEHICLE, SegmentKind.VEHICLE);
+    }
+
+    @Test
+    void splitAtGaps는_탈것_앞_공백을_1시간_미만일_때만_이어_붙인다() {
+        long minute = 60_000L;
+        for (long gapMinutes : new long[] {59, 60}) {
+            List<Waypoint> run = List.of(
+                    new Waypoint(0, 0, at(0, 0), 5.0, null, "walking"),
+                    new Waypoint(gapMinutes * minute, gapMinutes * minute, at(500, 0), 5.0, null, "vehicle"));
+
+            assertThat(RouteReconstructionService.splitAtGaps(run, true)).hasSize(gapMinutes == 59 ? 1 : 2);
+            assertThat(RouteReconstructionService.splitAtGaps(run, false)).hasSize(2);
+        }
+    }
 }

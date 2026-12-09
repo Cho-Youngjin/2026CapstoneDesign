@@ -26,8 +26,8 @@ import java.util.Map;
  * </ol>
  *
  * <p>transit(앱 기본값, 설계 2026-12-09)은 탈것 구간을 OSM 노선에 붙인다. 이 방법에서만 탈것 구간을 넓힌다 — 두 탈것 점
- * 사이에 걷기 없이 낀 점(역 정차 still 등)은 탈것으로 보고, 10분 넘는 공백도 뒤 점이 탈것이면 자르지 않는다(지하철에서
- * GPS가 오래 끊긴 경우). 다른 방법은 예전 그대로라 지난 연구 결과가 바뀌지 않는다.
+ * 사이에 걷기 없이 낀 점(역 정차 still 등, 머문 곳은 제외)은 탈것으로 보고, 10분 넘는 공백도 1시간 미만이고 뒤 점이
+ * 탈것이면 자르지 않는다(지하철에서 GPS가 오래 끊긴 경우). 다른 방법은 예전 그대로라 지난 연구 결과가 바뀌지 않는다.
  */
 @Service
 public class RouteReconstructionService {
@@ -35,6 +35,10 @@ public class RouteReconstructionService {
     // 대상 국가는 KR 고정이다(설계 6-1). 해외 이동은 연구 범위 밖이다.
     static final String COUNTRY = "KR";
     static final long GAP_MS = 10 * 60 * 1000L;
+
+    // transit이 탈것 앞 공백을 자르지 않고 이어 붙이는 상한(2026-12-09 결정). 밤새 폰이 꺼졌다가 아침 버스에서 첫 측위가
+    // 잡히면 공백이 몇 시간이라 집에서 버스까지 탈것 선이 그려진다 — 그래서 1시간 이상 공백은 다른 방법처럼 자른다.
+    static final long MAX_VEHICLE_GAP_MS = 60 * 60 * 1000L;
 
     // 머문 곳 중심은 건물 안일 때가 많아 도로에서 수십 m 떨어져 있다. 정확도를 비워 두면 osrm_match_radius가 최소
     // 반경(5m)으로 보내 OSRM이 그 점을 버리고, 경로가 머문 곳에서 시작·끝나지 않는다. 그래서 반경 상한(50m)을 준다
@@ -183,14 +187,18 @@ public class RouteReconstructionService {
 
     /**
      * keepVehicleGaps(transit)면 공백 뒤 첫 점이 탈것일 때는 자르지 않는다 — 지하철에서 GPS가 10분 넘게 끊겨도
-     * 공백 앞 점(탑승 점)부터 탈것 구간 하나로 노선에 맞춘다(holdout 20261204-135842: 탑승 직후 11분 공백).
+     * 공백 앞 점(탑승 점)부터 탈것 구간 하나로 노선에 맞춘다(holdout 20261204-135842: 탑승 직후 10분 공백).
+     * 다만 공백이 1시간(MAX_VEHICLE_GAP_MS) 이상이면 다른 방법처럼 자른다 — 밤새 폰이 꺼졌다가 아침 탈것에서 첫 측위가
+     * 잡히는 경우에 집에서 탈것까지 선을 긋지 않기 위해서다.
      */
     static List<List<Waypoint>> splitAtGaps(List<Waypoint> waypoints, boolean keepVehicleGaps) {
         List<List<Waypoint>> runs = new ArrayList<>();
         List<Waypoint> current = new ArrayList<>();
         for (Waypoint w : waypoints) {
-            boolean gap = !current.isEmpty() && w.startT() - current.get(current.size() - 1).endT() >= GAP_MS;
-            if (gap && !(keepVehicleGaps && w.isVehicle())) {
+            long gapMs = current.isEmpty() ? 0 : w.startT() - current.get(current.size() - 1).endT();
+            boolean gap = !current.isEmpty() && gapMs >= GAP_MS;
+            boolean keep = keepVehicleGaps && w.isVehicle() && gapMs < MAX_VEHICLE_GAP_MS;
+            if (gap && !keep) {
                 runs.add(current);
                 current = new ArrayList<>();
             }
@@ -223,6 +231,8 @@ public class RouteReconstructionService {
      * bridgeStill(transit)이면 두 탈것 점 사이에 walking 없이 낀 점(still·unknown·otherMotion·상태 없음)도 탈것으로 본다 —
      * 열차가 역에 선 동안 찍힌 still이 탈것 구간을 둘로 쪼개지 않게 한다(holdout 20261204-090454). 첫 탈것 점 앞과
      * 마지막 탈것 점 뒤의 still(정류장에서 기다림, 내린 뒤)은 그대로 도보다.
+     * 머문 곳 중심(endT > startT)은 경계다 — 바꾸지 않고 이어 붙이기도 거기서 끊는다(walking과 같다). 중심의 정확도가
+     * 50m라 transit이 중간 점으로 쓰지 않아, 탈것으로 바꾸면 노선이 머문 곳을 건너뛰고 앞뒤 탈것 점을 바로 잇기 때문이다.
      */
     static List<SegmentKind> kinds(List<Waypoint> run, boolean bridgeStill) {
         List<SegmentKind> out = new ArrayList<>(run.size());
@@ -231,7 +241,9 @@ public class RouteReconstructionService {
         int lastVehicle = -1;
         for (int i = 0; i < run.size(); i++) {
             Waypoint w = run.get(i);
-            if (w.isVehicle()) {
+            if (w.endT() > w.startT()) {
+                lastVehicle = -1;
+            } else if (w.isVehicle()) {
                 if (lastVehicle >= 0) {
                     for (int k = lastVehicle + 1; k < i; k++) out.set(k, SegmentKind.VEHICLE);
                 }
