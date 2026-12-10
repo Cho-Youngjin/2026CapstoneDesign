@@ -1,0 +1,41 @@
+﻿# 최종 발표용(2026-12-07): 사전 고정 4세션(holdout)에 A·C·E를 더한 재생. 사전 고정 설정(experiments_holdout.yaml)은 그대로 둔다.
+sessions: sessions.yaml
+data_dir: data/sessions
+results_dir: results/final/holdout
+footstep_core: ../packages/footstep_core
+
+use: [holdout]
+ttff: 0
+
+truth:
+  max_accuracy_m: 20
+  min_hop_m: 10
+
+stays:
+  min_truth_stay_s: 600
+  min_overlap: 0.5
+  max_distance_m: 100
+
+runs:
+  - policy: continuous_10m                  # A
+  - policy: fixed_30s                       # B
+  - policy: activity_gated                  # C
+  - policy: step_budget                     # D
+    detector: os
+    params: {e_m: 50}
+  - policy: hourly                          # E
+  - policy: q_table                         # Q 고정 표
+    detector: os
+    params: {table: fixed_since_sq_retry_l0.7_e5}
+
+step_detectors: []
+
+local_straight: true
+
+reconstruct:
+  enabled: false
+
+battery:
+  use: []
+
+plots: false

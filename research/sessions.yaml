@@ -259,6 +259,29 @@ sessions:
     course: 통학 오는 길 (Q q_table table=fixed_since_sq_retry_l0.7_e5 table_low=fixed_since_sq_retry_l1_e5, 수면 체제 v3)
     until: '2026-12-03T21:44:17+09:00'
     note: 시작 77%. 20:56 출발, 측위로 21:44:17 집 도착(12/2 Q 회차 시작점 60m 안), 21:47 종료. 측위 요청 83회 중 9회 실패. 끝난 뒤 21:54 충전 시작, 직후 batterystats 덤프(20261203-2156)
+  # 2026-12-04 3일 계획 3일차: 밤 Q 정지, 가는 길 Q(오는 길 B는 못 함).
+  - id: 20261203-235445-policy
+    use: battery
+    scene: home
+    course: 집, 화면 꺼짐, 밤 7.4시간 정지 (Q q_table table=fixed_since_sq_retry_l0.7_e5 table_low=fixed_since_sq_retry_l1_e5, 수면 체제 v3)
+    note: 시작 86%, 끝 76%. 23:54~07:20. 측위 429회 모두 성공(57.8/h). late alarm 2번(최대 2.013초)
+  - id: 20261204-081600-policy
+    use: battery
+    course: 통학 가는 길 (Q q_table table=fixed_since_sq_retry_l0.7_e5 table_low=fixed_since_sq_retry_l1_e5, 수면 체제 v3)
+    until: '2026-12-04T09:00:00+09:00'
+    note: 시작 75%. 08:16 출발, 측위로 08:59:09 학교 도착(12/2 B 회차 시작점 60m 안), 09:01 종료. 측위 요청 77회 중 5회 실패. late alarm 1번. batterystats 덤프는 12/4 저녁(20261204-1845, 12/2 18:19 초기화 뒤 누적)
+  # 2026-12-05 깨우기 비용 확인 1쌍(docs/research/q-learning-results.md '깨우기 비용 실기기 확인', 측정 전에 예측을 적음).
+  # 같은 도보 길 왕복(집 ↔ 다이소), 탈것 없음, 체류는 기록 안 함. 표는 같고 걷는 동안 걸음 확인 간격만 다름(v7 APK).
+  - id: 20261205-180416-policy
+    use: battery
+    scene: outing
+    course: 도보 23분 집 → 다이소 (Q q_table table=fixed_since_sq_retry_l0.7_e5 table_low=fixed_since_sq_retry_l1_e5, 수면 체제 v3, 걷는 동안 5초 확인)
+    note: 시작 89%. 18:04~18:27, 도착하고 종료. 측위 요청 80회 중 79회 성공(1회는 종료로 끊김). 깨우기 281번(717/h)
+  - id: 20261205-184111-policy
+    use: battery
+    scene: outing
+    course: 도보 16분 다이소 → 집, 같은 길 (Q 같은 표 + hb_s=30, 수면 체제 v3, 걷는 동안 30초 확인)
+    note: 시작 88%. 18:41~18:56, 도착하고 종료. 측위 요청 33회 중 32회 성공(1회는 종료로 끊김). 깨우기 51번(197/h)
   # 2026-11-29 외출: 45분 남짓마다 방식을 기계적으로 바꿨다(D-B-A-B-D, 충전 없이 이어서). 머묾·탈것 시각은 적지 않았다.
   # 우연히 D 두 구간은 탈것 이동(측위의 82~90%가 vehicle 상태), B·A 구간은 14:45~18:08 실내에서 GPS가 켜진 채 위치를
   # 못 잡았다(batterystats gps 켜짐 확인). 그래서 구간끼리 D 대 B를 견주면 조건이 다르다.
@@ -346,4 +369,24 @@ sessions:
   - id: 20261127-135711-groundTruth
     use: eval
     course: 학교 출발 + 도보 18분 + 지하철 34분 + 도보 20분 + 집 도착 (팀원 SM-F766N)
+    carry: hand
+  # 2026-12-04 팀원이 보낸 정답 기록 4개(Downloads 2026CapstoneData_추가분). Q 표 고정(docs/research/q-table-freeze.md,
+  # 2026-12-02 00:20) 뒤에 받은 기록이라 holdout이다 — 학습·설정 고르기에 쓰지 않고 experiments_holdout.yaml로 한 번만 잰다.
+  - id: 20261203-072017-groundTruth
+    use: holdout
+    course: 집 체류 8분 + 도보 22분 + 도착, 체류 58분 (팀원 SM-F766N)
+    carry: hand
+    note: 걸음 세기 1회(200), 세는 동안 주머니 약 2분
+  - id: 20261203-130325-groundTruth
+    use: holdout
+    course: 출발 + 도보 9분 + 버스 6분 + 도보 6분 + 집 도착, 체류 11분 (팀원 SM-F766N)
+    carry: hand
+  - id: 20261204-090454-groundTruth
+    use: holdout
+    course: 집 체류 3분 + 도보 16분 + 지하철 35분 + 도보 24분 + 학교 도착, 체류 7분 (팀원 SM-F766N)
+    carry: hand
+    note: 걸음 세기 1회(200). marks 고침(원본 marks.orig.csv) - 팀원 메모 '하차 태그 5분 늦음'대로 하차를 10:04:07에서 09:59:07로(걸음이 하차 표시 6분 전부터 기록됨)
+  - id: 20261204-135842-groundTruth
+    use: holdout
+    course: 학교 출발 + 도보 31분 + 지하철 34분 + 도보 18분 + 집 도착, 체류 7분 (팀원 SM-F766N)
     carry: hand
