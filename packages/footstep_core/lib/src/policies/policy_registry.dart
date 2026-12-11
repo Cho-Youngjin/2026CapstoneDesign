@@ -20,7 +20,10 @@ const policyIds = [
 ];
 
 /// id와 파라미터(문자열 k=v)로 정책을 만든다. 모르는 id·파라미터, 양수가 아닌 숫자는 ArgumentError다.
-CollectionPolicy createPolicy(String id, [Map<String, String> params = const {}]) {
+/// [extraQTables]: 상수 표(q_tables.dart)보다 먼저 찾는 표. 서버에서 받은 표를 실험 화면이 별칭(server·server_low)으로
+/// 실어 보낸다(2026-12-11). 위치 인자로 둔 것은 기존 호출(params까지만 넘김)을 그대로 두려는 것이다.
+CollectionPolicy createPolicy(String id,
+    [Map<String, String> params = const {}, Map<String, QTable> extraQTables = const {}]) {
   final reader = ParamReader('정책 $id', params);
   switch (id) {
     case 'hourly':
@@ -84,18 +87,20 @@ CollectionPolicy createPolicy(String id, [Map<String, String> params = const {}]
         vehicleGapMs: params.containsKey('vehicle_gap_s') ? (reader.positive('vehicle_gap_s', 30) * 1000).round() : 0,
       );
     case 'q_table':
-      // Q-학습으로 배운 표(2026-12-01). 표는 research가 만든 q_tables.dart에 이름으로 들어 있다.
-      // table_low를 주면 배터리 20% 미만에서 그 표로 바꾼다(배터리를 고려한 족적, 2026-12-01).
+      // Q-학습으로 배운 표(2026-12-01). 표는 research가 만든 q_tables.dart에 이름으로 들어 있고, 서버에서 받은 표는
+      // extraQTables로 온다(2026-12-11). table_low를 주면 배터리 20% 미만에서 그 표로 바꾼다(배터리를 고려한 족적, 2026-12-01).
       reader.allowOnly(const {'table', 'table_low'});
+      QTable? find(String? name) => name == null ? null : extraQTables[name] ?? qTables[name];
+      final known = [...extraQTables.keys, ...qTables.keys].join(', ');
       final name = params['table'];
-      final table = name == null ? null : qTables[name];
+      final table = find(name);
       if (table == null) {
-        throw ArgumentError('q_table에는 table=<이름>이 필요합니다 (가능: ${qTables.keys.join(', ')})');
+        throw ArgumentError('q_table에는 table=<이름>이 필요합니다 (가능: $known)');
       }
       final lowName = params['table_low'];
-      final lowTable = lowName == null ? null : qTables[lowName];
+      final lowTable = find(lowName);
       if (lowName != null && lowTable == null) {
-        throw ArgumentError('모르는 table_low: $lowName (가능: ${qTables.keys.join(', ')})');
+        throw ArgumentError('모르는 table_low: $lowName (가능: $known)');
       }
       return QTablePolicy(name: name!, table: table, lowName: lowName, lowTable: lowTable);
     default:

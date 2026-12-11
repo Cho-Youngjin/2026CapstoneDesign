@@ -2,6 +2,7 @@
 library;
 
 export 'src/cli/key_values.dart';
+export 'src/cli/qtable_bundle_cli.dart' show checkBundleAgainstBuiltIn, exportBuiltInBundle, runQTableBundleCli;
 export 'src/detectors/adaptive_step_detector.dart';
 export 'src/detectors/brajdic_detector.dart';
 export 'src/detectors/detector_registry.dart';
@@ -18,6 +19,7 @@ export 'src/policies/collection_policy.dart';
 export 'src/policies/continuous_policy.dart';
 export 'src/policies/fixed_interval_policy.dart';
 export 'src/policies/policy_registry.dart';
+export 'src/policies/q_table_bundle.dart';
 export 'src/policies/q_table_policy.dart';
 export 'src/policies/q_tables.dart';
 export 'src/policies/speed_adaptive_policy.dart';
