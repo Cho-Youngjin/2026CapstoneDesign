@@ -26,16 +26,21 @@ FEATURE_COLS = ["hours", "requests", "requests_per_h", "continuous_share", "fixe
                 "os_steps", "activity", "accel"]
 
 
-def sensor_flags(policy: str, detector: str | None, params: dict | None = None) -> dict:
+def sensor_flags(policy: str, detector: str | None, params: dict | None = None, q_tables: dict | None = None) -> dict:
     """정책이 폰에서 켜는 센서(앱 PolicySensorNeeds.of와 같은 규칙). 값은 0/1.
-    q_table은 표의 보폭 변형이 none이 아니면 걸음을 쓴다(앱 _qTableUsesSteps, 2026-12-01)."""
-    steps = policy in STEP_POLICIES or (policy == "q_table" and _q_table_uses_steps((params or {}).get("table")))
+    q_table은 표의 보폭 변형이 none이 아니면 걸음을 쓴다(앱 _qTableUsesSteps, 2026-12-01).
+    q_tables: meta.json policy.qTables(서버에서 받아 실은 표, 2026-12-11) — 앱처럼 상수 표보다 먼저 찾는다."""
+    steps = policy in STEP_POLICIES or (policy == "q_table"
+                                        and _q_table_uses_steps((params or {}).get("table"), q_tables))
     return {"os_steps": int(steps and detector == "os"), "accel": int(steps and detector not in (None, "os")),
             "activity": int(policy == "activity_gated")}
 
 
-def _q_table_uses_steps(name) -> bool:
-    """q_tables.dart의 그 표 변형이 none이 아닌가. 모르는 표면 앱처럼 걸음을 켜지 않는다."""
+def _q_table_uses_steps(name, q_tables: dict | None = None) -> bool:
+    """실어 온 서버 표 또는 q_tables.dart의 그 표 변형이 none이 아닌가. 모르는 표면 앱처럼 걸음을 켜지 않는다."""
+    embedded = (q_tables or {}).get(name)
+    if embedded is not None:
+        return embedded.get("variant") != "none"
     from .phone_q_audit import load_table   # 순환 없음 — 늦게 읽어 energy만 쓰는 곳은 Dart 파일을 열지 않는다
     try:
         return load_table(str(name))["variant"] != "none"
@@ -153,7 +158,8 @@ def phone_features(session_dir: Path, until_ms: int | None = None, align_steps: 
     fixes = read_fix_kinds(session_dir)
     row = {"window_start_ms": windows[0][0], "window_end_ms": windows[-1][1],
            **_combine_usage([gps_usage(actions, fixes, t0, t1) for t0, t1 in windows]),
-           **sensor_flags(str(policy.get("policyId", "")), policy.get("detectorId"), policy.get("policyParams"))}
+           **sensor_flags(str(policy.get("policyId", "")), policy.get("detectorId"), policy.get("policyParams"),
+                         policy.get("qTables"))}
     wakes = session_dir / "wakes.csv"
     row["wakes_per_h"] = None
     if wakes.exists() and wakes.stat().st_size > 0:
