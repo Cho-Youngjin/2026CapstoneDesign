@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../qtable/server_qtables.dart';
+import '../recording/recording_mode.dart';
 import '../recording/recording_providers.dart';
 import '../recording/session_library.dart';
 
-/// 기기에 저장된 세션 목록과 zip 공유(설계 4-3). [refreshToken]이 바뀌면 다시 읽는다 —
+/// 기기에 저장된 세션 목록과 zip 공유(설계 4-3), 정답 기록의 서버 올리기(2026-12-11, 서버 학습 2단계). [refreshToken]이 바뀌면 다시 읽는다 —
 /// 기록을 끝낸 직후 새 세션이 목록에 바로 나타나게 하려고 실험 화면이 값을 올린다.
 class LabSessionsPanel extends ConsumerStatefulWidget {
   const LabSessionsPanel({super.key, required this.refreshToken});
@@ -48,6 +50,28 @@ class _LabSessionsPanelState extends ConsumerState<LabSessionsPanel> {
     }
   }
 
+  final Set<String> _uploading = {};
+
+  /// 서버 학습에는 정상 종료한 정답 기록만 쓴다(서버도 같은 규칙으로 거른다, 2026-12-11).
+  bool _uploadable(SessionSummary s) => s.meta?.mode == RecordingMode.groundTruth && s.duration != null;
+
+  Future<void> _upload(SessionSummary session) async {
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _uploading.add(session.id));
+    try {
+      final saved = await ref.read(sessionUploaderProvider)(session);
+      // 여러 세션을 잇달아 올릴 때 알림이 줄 서 밀리지 않게 앞 알림을 닫는다.
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(SnackBar(
+        content: Text(saved.created ? '서버에 올렸어요: ${saved.sessionId}' : '이미 서버에 있어요: ${saved.sessionId}'),
+      ));
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('올리지 못했습니다: $e')));
+    } finally {
+      if (mounted) setState(() => _uploading.remove(session.id));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Column(
@@ -69,11 +93,23 @@ class _LabSessionsPanelState extends ConsumerState<LabSessionsPanel> {
                     contentPadding: EdgeInsets.zero,
                     title: Text(session.id),
                     subtitle: Text(_subtitle(session)),
-                    trailing: IconButton(
-                      key: Key('share-${session.id}'),
-                      icon: const Icon(Icons.share),
-                      tooltip: 'zip으로 공유',
-                      onPressed: () => _share(session),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_uploadable(session))
+                          IconButton(
+                            key: Key('upload-${session.id}'),
+                            icon: Icon(_uploading.contains(session.id) ? Icons.hourglass_top : Icons.cloud_upload),
+                            tooltip: '서버 학습용으로 올리기',
+                            onPressed: _uploading.contains(session.id) ? null : () => _upload(session),
+                          ),
+                        IconButton(
+                          key: Key('share-${session.id}'),
+                          icon: const Icon(Icons.share),
+                          tooltip: 'zip으로 공유',
+                          onPressed: () => _share(session),
+                        ),
+                      ],
                     ),
                   ),
               ],

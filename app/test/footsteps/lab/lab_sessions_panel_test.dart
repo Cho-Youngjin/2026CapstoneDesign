@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:app/features/footsteps/lab/lab_sessions_panel.dart';
+import 'package:app/features/footsteps/qtable/server_qtables.dart';
 import 'package:app/features/footsteps/recording/recording_mode.dart';
 import 'package:app/features/footsteps/recording/recording_providers.dart';
 import 'package:app/features/footsteps/recording/session_library.dart';
@@ -69,6 +70,36 @@ void main() {
     await tester.tap(find.byKey(const Key('share-20261109-080000-groundTruth')));
     await tester.pumpAndSettle();
     expect(shared, ['20261109-080000-groundTruth']);
+  });
+
+  testWidgets('정상 종료한 정답 기록에만 올리기 버튼이 있고, 누르면 올린 결과를 알린다', (tester) async {
+    final library = _FakeLibrary([
+      _summary('20261110-090000-groundTruth'),
+      _summary('20261109-080000-groundTruth', endedAt: DateTime.utc(2026, 11, 9, 2, 2)),
+    ]);
+    final uploaded = <String>[];
+
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        sessionLibraryProvider.overrideWithValue(library),
+        sessionUploaderProvider.overrideWithValue((s) async {
+          uploaded.add(s.id);
+          return (sessionId: s.id, created: uploaded.length == 1);
+        }),
+      ],
+      child: const MaterialApp(home: Scaffold(body: LabSessionsPanel(refreshToken: 0))),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('upload-20261110-090000-groundTruth')), findsNothing);
+    await tester.tap(find.byKey(const Key('upload-20261109-080000-groundTruth')));
+    await tester.pumpAndSettle();
+    expect(uploaded, ['20261109-080000-groundTruth']);
+    expect(find.text('서버에 올렸어요: 20261109-080000-groundTruth'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('upload-20261109-080000-groundTruth')));
+    await tester.pumpAndSettle();
+    expect(find.text('이미 서버에 있어요: 20261109-080000-groundTruth'), findsOneWidget);
   });
 
   testWidgets('refreshToken이 바뀌면 목록을 다시 읽는다', (tester) async {

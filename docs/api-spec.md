@@ -623,6 +623,36 @@ SUBSCRIBE /topic/rooms/{roomId}/messages
 - 200: `{"version": "...", "default": "<기본 표 이름>", "low": "<배터리 부족 표 이름>" 또는 null, "tables": {"<이름>": {"variant", "lam", "waitsS", "budgetsM"(무한대는 null), "actions", "extra", "retry"}}}`
 - 404: 파일이 없거나 형식이 틀림(앱은 마지막으로 받은 표를 계속 쓴다)
 - 인증: Firebase ID Token(다른 `/api/**`와 같음)
+
+서버 학습(2단계, 2026-12-11)이 통과하면 이 파일이 새 묶음으로 바뀐다(아래).
+
+### POST /api/qtables/sessions
+
+정답 기록 세션 폴더 zip 하나를 올린다(multipart, 부분 이름 `file`, 최대 64MB). 서버는 `qtable.sessions-dir`(기본 `./data/qtables/sessions`)의 `<sessionId>/`에 푼다.
+
+- 받는 파일: `meta.json`, `gps.csv`, `accel.csv`, `os_steps.csv`, `activity.csv`, `battery.csv`, `marks.csv`(zip 바로 아래 또는 폴더 하나 아래). 다른 파일은 버린다.
+- 필수: `meta.json`(`mode`가 `groundTruth`, `sessionId`가 `yyyyMMdd-HHmmss-groundTruth`), `gps.csv`, `os_steps.csv`
+- 201: `{"sessionId": "...", "created": true}` · 200: 이미 있던 세션(`created: false`, 다시 저장하지 않음)
+- 400: `{"message": "<이유>"}` · 413: 64MB 초과
+
+### GET /api/qtables/sessions
+
+- 200: `{"sessionIds": ["20261120-090823-groundTruth", ...]}`(이름순)
+
+### POST /api/qtables/train
+
+올라온 세션으로 Q 표를 다시 배운다. 서버가 `qtable.train.workdir`(기본 `../research`)에서 `python -m analysis.server_train`을 돌린다. 약 4분 걸리며 한 번에 하나만 돈다.
+
+- 202: 학습 상태(아래, `state: RUNNING`)
+- 409: 이미 학습 중 · 503: 학습이 꺼져 있음(`QTABLE_TRAIN_PYTHON` 없음). 본문 `{"message": "..."}`
+
+### GET /api/qtables/train
+
+- 200: `{"state", "startedAt", "finishedAt", "version", "message", "report"}`
+  - `state`: `IDLE`(서버 켠 뒤 학습 없음), `RUNNING`, `PUBLISHED`(새 표로 바꿈), `REJECTED`(지금 표보다 나빠 그대로 둠), `FAILED`
+  - `report`: `train-report.json` 그대로 — `sessions`(쓴 세션), `skipped`(빠진 세션과 이유), `candidate`·`current`(`walkP95Median`, `fixesPerHour`), `accepted`, `reason`, `seconds`
+- 상태는 서버 메모리에만 있어 서버를 다시 켜면 `IDLE`이다(보고서 파일은 남는다).
+
 ## 부록: 국가 코드/enum 참고
 
 - `PlaceCategory`: `TOURIST`, `RESTAURANT`, `PHARMACY`, `ATM`
