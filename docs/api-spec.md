@@ -612,6 +612,17 @@ SUBSCRIBE /topic/rooms/{roomId}/messages
 
 ---
 
+## 11. Q 표 묶음 (발걸음 측위 점수표)
+
+### GET /api/qtables/latest
+
+서버 `qtable.dir`(환경변수 `QTABLE_DIR`, 기본 `./data/qtables`)의 `latest.json`을 그대로 내려준다(2026-12-11).
+연구 PC가 `python -m analysis.qlearn --export ... --json-out <파일>`(또는 `dart run footstep_core:qtable_bundle export ...`)로 만든다.
+사용법은 `docs/research/qtable-server-guide.md`.
+
+- 200: `{"version": "...", "default": "<기본 표 이름>", "low": "<배터리 부족 표 이름>" 또는 null, "tables": {"<이름>": {"variant", "lam", "waitsS", "budgetsM"(무한대는 null), "actions", "extra", "retry"}}}`
+- 404: 파일이 없거나 형식이 틀림(앱은 마지막으로 받은 표를 계속 쓴다)
+- 인증: Firebase ID Token(다른 `/api/**`와 같음)
 ## 부록: 국가 코드/enum 참고
 
 - `PlaceCategory`: `TOURIST`, `RESTAURANT`, `PHARMACY`, `ATM`
