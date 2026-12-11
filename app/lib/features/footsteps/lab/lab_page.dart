@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:footstep_core/footstep_core.dart'
     show createDetector, createPolicy, detectorIds, parseKeyValues, policyIds;
 
+import '../qtable/server_qtables.dart';
 import '../recording/cpu_mode.dart' show checkRecorderParams;
 import '../recording/mark.dart';
 import '../recording/policy_choice.dart';
@@ -15,6 +16,7 @@ import '../recording/recording_providers.dart';
 import 'lab_marks_panel.dart';
 import 'lab_mode_panel.dart';
 import 'lab_permissions_panel.dart';
+import 'lab_qtable_panel.dart';
 import 'lab_sessions_panel.dart';
 import 'lab_status_card.dart';
 
@@ -124,8 +126,10 @@ class _LabPageState extends ConsumerState<LabPage> {
     final params = parseKeyValues(
       _paramsController.text.split(RegExp(r'\s+')).where((pair) => pair.isNotEmpty),
     );
-    final choice = PolicyChoice(policyId: _policyId, policyParams: params, detectorId: _detectorId);
-    createPolicy(_policyId, choice.corePolicyParams);
+    final picked = PolicyChoice(policyId: _policyId, policyParams: params, detectorId: _detectorId);
+    // table=server·server_low면 받아 둔 서버 표를 실어 보낸다(2026-12-11). 묶음이 없으면 여기서 알린다.
+    final choice = withServerTables(picked, ref.read(serverQTableProvider).value);
+    createPolicy(_policyId, choice.corePolicyParams, choice.qTables);
     createDetector(_detectorId);
     checkRecorderParams(choice);
     return choice;
@@ -164,6 +168,8 @@ class _LabPageState extends ConsumerState<LabPage> {
             onPolicyChanged: (id) => setState(() => _policyId = id),
             onDetectorChanged: (id) => setState(() => _detectorId = id),
           ),
+          const SizedBox(height: 8),
+          LabQTablePanel(enabled: !_running && !_busy),
           const SizedBox(height: 8),
           const Text('휴대 위치'),
           LabCarrySelector(value: _carry, onChanged: _changeCarry),

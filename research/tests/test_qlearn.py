@@ -1,10 +1,11 @@
 """Q-학습 시뮬레이터: 재생과 같은 측위 응답, 걸음 예산 깨우기, 탈것 구간을 오차에서 빼는 보상."""
+import json
 import math
 
 import numpy as np
 import pytest
 
-from analysis.qlearn import (N_STATES, Options, StrideLearner, actions_for, carried_stride, export_dart,
+from analysis.qlearn import (N_STATES, Options, StrideLearner, actions_for, carried_stride, export_dart, export_json,
                              data_range_ms, grid_deliver_times, load_sim_session, main, options_from_tag, run_episode, train, walk_error,
                              with_os_grid)
 from analysis.geo import offset
@@ -282,3 +283,25 @@ def test_격자_간격이_음수면_거절하고_빈_센서_파일은_빈_기록
     write_csv(d / "activity.csv", ["type"], [["STILL"]])    # t_ms 열 없음
     assert data_range_ms(d) == (T0 - 500, T0 + 9_000)
     assert load_sim_session(d).data_start_ms == T0 - 500
+
+
+def test_export_json_bundle(tmp_path):
+    o = Options(extra=("since",), retry=True)
+    q = np.zeros((o.n_states, len(actions_for("fixed"))))
+    q[:, 5] = 1.0
+    out = tmp_path / "b.json"
+    export_json([("a", "fixed", 0.7, q, o), ("b", "fixed", 1.0, q, o)], out, default="a", low="b", version="v1")
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert (data["version"], data["default"], data["low"]) == ("v1", "a", "b")
+    t = data["tables"]["a"]
+    assert t["budgetsM"] == [35.0, 50.0, 75.0, None]
+    assert t["waitsS"] == [15, 30, 60, 120, 300, 600]
+    assert t["actions"] == [5] * o.n_states
+    assert t["extra"] == ["since"] and t["retry"] is True and t["lam"] == 0.7
+
+
+def test_export_json_rejects_missing_default(tmp_path):
+    o = Options()
+    q = np.zeros((o.n_states, len(actions_for("fixed"))))
+    with pytest.raises(ValueError):
+        export_json([("a", "fixed", 0.7, q, o)], tmp_path / "b.json", default="zz")

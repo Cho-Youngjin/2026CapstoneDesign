@@ -52,6 +52,18 @@ def load_table(name: str, path: Path = TABLES) -> dict:
             "retry": "retry: true" in body}
 
 
+def resolve_table(name: str, policy: dict) -> dict:
+    """meta.json policy에 실려 온 서버 표(qTables, 2026-12-11)를 먼저 찾고, 없으면 q_tables.dart에서 읽는다.
+    서버 표 JSON(QTable.toJson)을 load_table과 같은 모양으로 바꾼다 — 예산 null은 무한대다."""
+    embedded = (policy.get("qTables") or {}).get(name)
+    if embedded is None:
+        return load_table(name)
+    return {"variant": embedded["variant"], "waits": [int(w) for w in embedded["waitsS"]],
+            "budgets": [math.inf if b is None else float(b) for b in embedded["budgetsM"]],
+            "actions": [int(a) for a in embedded["actions"]], "extra": list(embedded.get("extra") or []),
+            "retry": bool(embedded.get("retry", False))}
+
+
 def bucket(v: float, edges) -> int:
     return sum(1 for e in edges if e <= v)
 
@@ -110,9 +122,9 @@ class StepCurve:
 def audit(session_dir: Path) -> tuple[pd.DataFrame, dict]:
     meta = json.loads((session_dir / "meta.json").read_text(encoding="utf-8"))
     params = meta["policy"]["policyParams"]
-    table = load_table(params["table"])
+    table = resolve_table(params["table"], meta["policy"])
     # 배터리 20% 미만이면 폰은 table_low를 쓴다(QTablePolicy.lowBatteryPct). battery.csv의 마지막 잔량으로 판단한다.
-    low = load_table(params["table_low"]) if params.get("table_low") else None
+    low = resolve_table(params["table_low"], meta["policy"]) if params.get("table_low") else None
     bat = pd.read_csv(session_dir / "battery.csv") if (session_dir / "battery.csv").exists() else pd.DataFrame()
     bat_t = bat.t_ms.to_numpy() if len(bat) else np.zeros(0)
     bat_pct = bat.level_pct.to_numpy() if len(bat) else np.zeros(0)

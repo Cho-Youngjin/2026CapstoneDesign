@@ -154,13 +154,18 @@ def gps_seconds_from_batterystats(text: str, package: str | None = None) -> dict
     return {"gps_s_total": total / 1000 if total else None, "gps_s_app": app}
 
 
-def method_label(policy_id: str, detector_id: str | None = None, params: dict | None = None) -> str:
-    """방식 이름. 재생 결과와 배터리 실험을 같은 이름으로 잇는다. 걸음 감지기는 걸음 정책일 때만 붙인다."""
+def method_label(policy_id: str, detector_id: str | None = None, params: dict | None = None,
+                 q_table_version: str | None = None) -> str:
+    """방식 이름. 재생 결과와 배터리 실험을 같은 이름으로 잇는다. 걸음 감지기는 걸음 정책일 때만 붙인다.
+    서버에서 받은 표로 잰 회차(meta.json policy.qTableVersion, 2026-12-11)는 이름 끝에 @버전을 붙인다 — table=server라도
+    묶음이 다르면 다른 정책이라 함께 평균하지 않는다."""
     label = policy_id
     if policy_id in {"time_speed_still", "still_suppress", "step_trigger", "step_budget", "q_table"} and detector_id:
         label += f"[{detector_id}]"
     if params:
         label += " " + " ".join(f"{k}={params[k]}" for k in sorted(params))
+    if q_table_version:
+        label += f" @{q_table_version}"
     return label
 
 
@@ -270,7 +275,7 @@ def battery_run(session_dir: Path, current_units: dict | None = None, align_step
     unit = (current_units or {}).get(device, "uA")
     row = {"session": meta.get("sessionId", session_dir.name), "device": device,
            "method": method_label(policy.get("policyId", meta.get("mode", "?")), policy.get("detectorId"),
-                                  policy.get("policyParams")),
+                                  policy.get("policyParams"), policy.get("qTableVersion")),
            "regime": regime(meta), "excluded": exclusion_reason(meta), "until_ms": until_ms}
     rate = _combine(moving_rates(battery, meta, until_ms, align_steps, gauge, stops_ms))
     # 수면 체제의 current_ua는 CPU가 깨어 있는 순간에만 읽혀 실제보다 크게 나온다(설계 2026-11-20 7장). 평균을 내지 않는다.

@@ -15,9 +15,11 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import random
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -775,6 +777,29 @@ def export_dart(entries: list[tuple], path: Path = DART_TABLES, append: bool = F
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
+def table_dict(variant: str, lam: float, q: np.ndarray, opts: Options = BASE) -> dict:
+    """배운 표 하나를 JSON용 dict로(footstep_core QTable.fromJson이 읽는다). 행동 고르기는 export_dart와 같다.
+    걸음 예산 무한대는 JSON에 쓸 수 없어 None(null)로 쓴다."""
+    budgets = [None if math.isinf(b) else float(b) for b in BUDGETS_M] if variant != "none" else [None]
+    return {"variant": variant, "lam": float(lam), "waitsS": list(WAITS_S), "budgetsM": budgets,
+            "actions": [int(a) for a in q.argmax(axis=1)], "extra": list(opts.extra), "retry": bool(opts.retry)}
+
+
+def export_json(entries: list[tuple], path: Path, default: str, low: str | None = None,
+                version: str | None = None) -> dict:
+    """배운 표들을 서버용 묶음 JSON 하나로 쓴다(2026-12-11, 서버 배포 1단계). 서버 qtable.dir/latest.json에 두면
+    앱이 GET /api/qtables/latest로 받아 table=server(기본)·table_low=server_low(부족)로 쓴다."""
+    tables = {name: table_dict(variant, lam, q, rest[0] if rest else BASE) for name, variant, lam, q, *rest in entries}
+    if default not in tables:
+        raise ValueError(f"기본 표 {default}가 내보낼 표에 없습니다: {list(tables)}")
+    if low is not None and low not in tables:
+        raise ValueError(f"부족 표 {low}가 내보낼 표에 없습니다: {list(tables)}")
+    bundle = {"version": version or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "default": default, "low": low, "tables": tables}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(bundle, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+    return bundle
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--export", default="", help="이름=변형:λ[:옵션][:seeds=N] 를 쉼표로(예: fixed_l0.5=fixed:0.5). "
@@ -796,6 +821,9 @@ def main(argv=None):
     ap.add_argument("--no-baselines", action="store_true")
     ap.add_argument("--grid", type=int, default=0, help="걷는 동안 걸음 확인 간격(초)으로 배운다. 0이면 읽기 시각 그대로")
     ap.add_argument("--append", action="store_true", help="--export 때 있는 표를 두고 새 표만 더한다")
+    ap.add_argument("--json-out", default="", help="--export 표를 q_tables.dart 대신 서버용 묶음 JSON으로 쓴다")
+    ap.add_argument("--json-default", default="", help="묶음의 기본 표 이름(없으면 --export 첫 표)")
+    ap.add_argument("--json-low", default="", help="묶음의 배터리 부족 표 이름(없으면 없음)")
     ap.add_argument("--eval-grids", default="", help="LOSO에서 test를 잴 걸음 확인 간격(초)들, 쉼표로. 없으면 --grid")
     args = ap.parse_args(argv)
     if args.grid < 0 or any(int(x) < 0 for x in args.eval_grids.split(",") if x):
@@ -822,8 +850,13 @@ def main(argv=None):
                 raise SystemExit("carry 표는 내보내지 않는다(초기 보폭을 Dart에 넣는 길이 아직 없다)")
             entries.append((name, variant, float(lam), train_ensemble(ev + pilot, variant, float(lam), n_seeds,
                                                                       epochs=args.epochs, opts=o), o))
-        export_dart(entries, append=args.append)
-        print(f"{DART_TABLES} 에 {len(entries)}개 표를 {'더했다' if args.append else '썼다'}")
+        if args.json_out:
+            bundle = export_json(entries, Path(args.json_out), default=args.json_default or entries[0][0],
+                                 low=args.json_low or None)
+            print(f"{args.json_out} 에 표 {len(entries)}개 묶음을 썼다 (version {bundle['version']})")
+        else:
+            export_dart(entries, append=args.append)
+            print(f"{DART_TABLES} 에 {len(entries)}개 표를 {'더했다' if args.append else '썼다'}")
         return
     if args.validate:
         acts = actions_for("fixed")

@@ -45,6 +45,28 @@ class QTable {
   static const extraSizes = {'since': 4};
 
   int get stateCount => extra.fold(QTablePolicy.stateCount, (n, e) => n * (extraSizes[e] ?? 0));
+
+  /// 서버가 내려준 표(JSON)를 읽는다(2026-12-11, 서버 배포 1단계). 걸음 예산 무한대는 JSON에 숫자로 쓸 수 없어 null로 온다.
+  /// 모양 검사(상태 수·행동 번호)는 QTableBundle이 한다.
+  factory QTable.fromJson(Map<String, Object?> json) => QTable(
+        variant: json['variant'] as String,
+        lam: (json['lam'] as num).toDouble(),
+        waitsS: [for (final w in json['waitsS'] as List) (w as num).toInt()],
+        budgetsM: [for (final b in json['budgetsM'] as List) b == null ? double.infinity : (b as num).toDouble()],
+        actions: [for (final a in json['actions'] as List) (a as num).toInt()],
+        extra: [for (final e in (json['extra'] as List?) ?? const []) e as String],
+        retry: json['retry'] as bool? ?? false,
+      );
+
+  Map<String, Object?> toJson() => {
+        'variant': variant,
+        'lam': lam,
+        'waitsS': waitsS,
+        'budgetsM': [for (final b in budgetsM) b.isInfinite ? null : b],
+        'actions': actions,
+        'extra': extra,
+        'retry': retry,
+      };
 }
 
 /// 배운 표를 따르는 수집 정책(2026-12-01, 교수님 피드백: 룰 기반 → 학습). 규칙은 연구 시뮬레이터

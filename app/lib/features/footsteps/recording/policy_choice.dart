@@ -1,5 +1,7 @@
+import 'dart:convert' show jsonEncode;
+
 import 'package:flutter/foundation.dart' show mapEquals;
-import 'package:footstep_core/footstep_core.dart' show qTables;
+import 'package:footstep_core/footstep_core.dart' show QTable, qTables;
 
 /// 정책 실행 모드에서 고른 정책·걸음 감지기와 파라미터. 파라미터는 문자열 k=v 그대로 두고, 해석은
 /// footstep_core의 정책·감지기 목록(createPolicy·createDetector)이 맡는다 — 재생기와 같은 이름·검사를 쓴다.
@@ -9,12 +11,21 @@ class PolicyChoice {
     required this.detectorId,
     this.policyParams = const {},
     this.detectorParams = const {},
+    this.qTables = const {},
+    this.qTableVersion,
   });
 
   final String policyId;
   final String detectorId;
   final Map<String, String> policyParams;
   final Map<String, String> detectorParams;
+
+  /// 서버에서 받아 실어 보내는 Q 표(별칭 server·server_low → 표, 2026-12-11). 기록 서비스 isolate는 화면의 메모리를
+  /// 못 보므로 표 내용을 설정에 담아 넘긴다. meta.json에도 그대로 남아 어떤 표로 기록했는지 다시 볼 수 있다.
+  final Map<String, QTable> qTables;
+
+  /// [qTables]를 받은 서버 묶음의 version. 상수 표만 쓰면 null.
+  final String? qTableVersion;
 
   /// 정책이 아니라 수면 체제 기록기가 읽는 파라미터(2026-12-04). 실험 화면에서는 정책 파라미터 칸에 함께 적지만
   /// footstep_core 정책에는 넘기지 않는다([corePolicyParams]). meta.json의 policyParams에는 그대로 남아 분석이 회차를 가른다.
@@ -45,6 +56,8 @@ class PolicyChoice {
         'policyParams': policyParams,
         'detectorId': detectorId,
         'detectorParams': detectorParams,
+        if (qTables.isNotEmpty) 'qTables': {for (final e in qTables.entries) e.key: e.value.toJson()},
+        if (qTableVersion != null) 'qTableVersion': qTableVersion,
       };
 
   factory PolicyChoice.fromJson(Map<String, Object?> json) => PolicyChoice(
@@ -52,6 +65,11 @@ class PolicyChoice {
         detectorId: json['detectorId'] as String,
         policyParams: Map<String, String>.from(json['policyParams'] as Map? ?? const {}),
         detectorParams: Map<String, String>.from(json['detectorParams'] as Map? ?? const {}),
+        qTables: {
+          for (final e in ((json['qTables'] as Map?) ?? const {}).entries)
+            e.key as String: QTable.fromJson((e.value as Map).cast<String, Object?>()),
+        },
+        qTableVersion: json['qTableVersion'] as String?,
       );
 
   @override
@@ -60,7 +78,12 @@ class PolicyChoice {
       other.policyId == policyId &&
       other.detectorId == detectorId &&
       mapEquals(other.policyParams, policyParams) &&
-      mapEquals(other.detectorParams, detectorParams);
+      mapEquals(other.detectorParams, detectorParams) &&
+      other.qTableVersion == qTableVersion &&
+      _tablesKey(other.qTables) == _tablesKey(qTables);
+
+  static String _tablesKey(Map<String, QTable> tables) =>
+      jsonEncode({for (final e in tables.entries) e.key: e.value.toJson()});
 
   @override
   int get hashCode => Object.hash(
@@ -68,6 +91,7 @@ class PolicyChoice {
         detectorId,
         Object.hashAllUnordered(policyParams.entries.map((e) => '${e.key}=${e.value}')),
         Object.hashAllUnordered(detectorParams.entries.map((e) => '${e.key}=${e.value}')),
+        qTableVersion,
       );
 
   @override
@@ -100,7 +124,8 @@ class PolicySensorNeeds {
   /// 같아야 하므로(QTablePolicy 생성자) 기본 표만 본다. 모르는 표 이름은 정책을 만들 때 거절된다.
   static bool _qTableUsesSteps(PolicyChoice choice) {
     if (choice.policyId != 'q_table') return false;
-    final variant = qTables[choice.policyParams['table']]?.variant;
+    final name = choice.policyParams['table'];
+    final variant = (choice.qTables[name] ?? qTables[name])?.variant;
     return variant != null && variant != 'none';
   }
 }

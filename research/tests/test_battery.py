@@ -3,7 +3,7 @@ import json
 import pandas as pd
 import pytest
 
-from analysis.battery import (battery_run, battery_summary, charge_rate, current_rate, exclusion_reason,
+from analysis.battery import (method_label, battery_run, battery_summary, charge_rate, current_rate, exclusion_reason,
                               gps_seconds_from_batterystats, longest_unplugged, method_label, parse_duration_ms,
                               regime)
 from conftest import T0, make_session
@@ -260,3 +260,11 @@ def test_battery_summary_keeps_regimes_apart_with_baseline_per_regime():
     assert s.loc[("a", "sleep"), "net_mah_per_h"] == pytest.approx(20.0)
     assert pd.isna(s.loc[("a", "sleep"), "current_ma_mean"])
     assert list(battery_summary(runs).columns)[:2] == ["method", "regime"]
+
+
+def test_method_label_separates_server_table_versions():
+    params = {"table": "server", "table_low": "server_low"}
+    a = method_label("q_table", "os", params, "v1")
+    b = method_label("q_table", "os", params, "v2")
+    assert a != b and a.endswith("@v1")
+    assert method_label("q_table", "os", params) == "q_table[os] table=server table_low=server_low"

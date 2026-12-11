@@ -120,9 +120,14 @@ def test_holdout_config_matches_freeze():
     exp = load_experiment(RESEARCH / "experiments_holdout.yaml")
     assert exp.uses == ["holdout"] and exp.battery["use"] == []
     assert all(r.ttff == 0 for r in exp.runs)
-    assert {r.label for r in exp.runs} == {"fixed_30s", "step_budget[os] e_m=50",
-                                           "step_budget[os] e_m=50 vehicle_gap_s=30",
-                                           "q_table[os] table=fixed_since_sq_retry_l0.7_e5"}
+    main = [r for r in exp.runs if not r.os_grid_ms]
+    assert {r.label for r in main} == {"fixed_30s", "step_budget[os] e_m=50",
+                                       "step_budget[os] e_m=50 vehicle_gap_s=30",
+                                       "q_table[os] table=fixed_since_sq_retry_l0.7_e5"}
+    # 2026-12-04 holdout을 받은 뒤·결과를 보기 전에 더한 추가 비교(q-table-freeze.md). 주 비교와 통계 대상은 그대로다.
+    extra = [r for r in exp.runs if r.os_grid_ms]
+    assert {r.label for r in extra} == {"q_table[os] table=fixed_since_sq_retry_l0.7_e5 grid=5s/30s@60s",
+                                        "q_table[os] table=fixed_since_sq_retry_grid30_l0.7_e5 grid=30s/30s@60s"}
     assert exp.stats["targets"] == ["q_table[os] table=fixed_since_sq_retry_l0.7_e5"]
     assert exp.stats["use"] == ["holdout"]
 

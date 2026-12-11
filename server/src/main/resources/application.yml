@@ -64,3 +64,8 @@ server:
 logging:
   level:
     com.travelfootsteps: DEBUG
+
+# 학습한 Q 표 묶음(latest.json)을 두는 디렉터리(QTableBundleService). 연구 PC에서
+# `python -m analysis.qlearn --export ... --json-out <파일>`로 만든 파일을 여기에 latest.json으로 복사한다.
+qtable:
+  dir: ${QTABLE_DIR:./data/qtables}
