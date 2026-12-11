@@ -4,6 +4,8 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../../core/network/api_client.dart';
 import '../recording/policy_choice.dart';
+import '../recording/recording_providers.dart';
+import '../recording/session_library.dart';
 import 'qtable_api.dart';
 import 'qtable_cache.dart';
 
@@ -51,3 +53,22 @@ class ServerQTableNotifier extends AsyncNotifier<QTableBundle?> {
 
 final serverQTableProvider =
     AsyncNotifierProvider<ServerQTableNotifier, QTableBundle?>(ServerQTableNotifier.new);
+
+/// 세션 올리기·서버 학습 클라이언트(2026-12-11 2단계).
+final qTableTrainingClientProvider =
+    Provider<QTableTrainingClient>((ref) => QTableTrainingClient(ref.watch(apiClientProvider)));
+
+/// 세션 하나를 zip으로 묶어 서버 학습용으로 올린다. zip은 앱 임시 폴더에 만들고 올린 뒤 지운다.
+final sessionUploaderProvider =
+    Provider<Future<({String sessionId, bool created})> Function(SessionSummary session)>((ref) {
+  final library = ref.watch(sessionLibraryProvider);
+  return (session) async {
+    final client = ref.read(qTableTrainingClientProvider);
+    final zip = await library.zip(session, await getTemporaryDirectory());
+    try {
+      return await client.uploadSession(zip);
+    } finally {
+      if (await zip.exists()) await zip.delete();
+    }
+  };
+});
