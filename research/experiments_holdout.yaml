@@ -32,6 +32,20 @@ runs:
   - policy: q_table                         # 고정 표(2026-12-02 00:20)
     detector: os
     params: {table: fixed_since_sq_retry_l0.7_e5}
+  # 추가 비교(2026-12-04, holdout 기록을 받은 뒤·결과를 보기 전에 더함): 30초 격자로 배운 표(hb_s=30)와 같은 고정 표를
+  # 폰 기본 격자(걷는 동안 5초)로. 주 비교(위 넷)와 holdout_report는 그대로 두고 따로 보고한다.
+  - policy: q_table
+    detector: os
+    params: {table: fixed_since_sq_retry_l0.7_e5}
+    os_grid_ms: 5000
+    os_grid_idle_ms: 30000
+    os_grid_idle_after_ms: 60000
+  - policy: q_table
+    detector: os
+    params: {table: fixed_since_sq_retry_grid30_l0.7_e5}
+    os_grid_ms: 30000
+    os_grid_idle_ms: 30000
+    os_grid_idle_after_ms: 60000
 
 step_detectors: []
 

@@ -39,3 +39,11 @@
 `python -m analysis.run --config experiments_holdout.yaml` → `python -m analysis.holdout_report`
 (세션별 표 `results/holdout/holdout_sessions.csv`, 짝 비교 `holdout_paired.csv`). hybrid는 서버 18090·한국 OSRM이 켜져 있어야 한다.
 `use: holdout` 세션은 qlearn·qnested·tune이 읽지 않는다(그 코드는 pilot·eval만 읽는다).
+
+## 2026-12-04 holdout 도착과 추가 비교 (결과를 보기 전에 적음)
+
+- 받은 기록: 팀원 정답 기록 4개(12/3 07:20·13:03, 12/4 09:04·13:58). 예정한 5~6개보다 적다. 빼는 기록 없음.
+  12/4 09:04는 팀원 메모('하차 태그 5분 늦음')대로 하차 표시를 5분 앞당겼다(평가용 11/23 기록과 같은 처리, 원본 marks.orig.csv).
+- 추가 비교: 위 표를 고정한 뒤(12/4) 폰 걸음 확인 30초 격자로 배운 표 `fixed_since_sq_retry_grid30_l0.7_e5`를 30초 격자로,
+  고정 표를 폰 기본 5초 격자로 재생해 견준다(experiments_holdout.yaml 아래 두 run). 주 비교(위 1~4)는 바꾸지 않는다.
+  30초는 평가용 14세션 LOSO 결과를 보고 고른 값이라, 이 holdout이 그 선택을 처음 따로 확인하는 자리다.
