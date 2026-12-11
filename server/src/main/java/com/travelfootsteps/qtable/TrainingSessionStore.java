@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -109,7 +110,12 @@ public class TrainingSessionStore {
             }
             Files.writeString(temp.resolve(UPLOAD_FILE), objectMapper.writeValueAsString(
                     Map.of("uploaderUid", uploaderUid, "uploadedAt", Instant.now().toString())), StandardCharsets.UTF_8);
-            Files.move(temp, target);
+            try {
+                Files.move(temp, target);
+            } catch (FileAlreadyExistsException e) {
+                // 같은 세션 두 요청이 동시에 위의 exists 검사를 지났다. 먼저 옮긴 쪽이 저장한 것이므로 중복으로 답한다.
+                return new Saved(sessionId, false);
+            }
             return new Saved(sessionId, true);
         } finally {
             deleteQuietly(temp); // 옮겼으면 이미 없다
@@ -138,10 +144,10 @@ public class TrainingSessionStore {
             ZipEntry entry;
             while ((entry = zip.getNextEntry()) != null) {
                 String name = acceptedName(entry);
-                if (name == null || !written.add(name)) {
-                    continue;
-                }
-                try (OutputStream out = Files.newOutputStream(dir.resolve(name))) {
+                // 버릴 항목도 다음 항목으로 넘어가려면 끝까지 풀어야 한다. 그래서 버리는 항목도 끝까지 읽으며
+                // 크기 한도에 센다 — 세지 않으면 모르는 이름의 거대한 항목으로 한도를 피해 갈 수 있다.
+                boolean keep = name != null && written.add(name);
+                try (OutputStream out = keep ? Files.newOutputStream(dir.resolve(name)) : OutputStream.nullOutputStream()) {
                     int n;
                     while ((n = zip.read(buffer)) > 0) {
                         total += n;

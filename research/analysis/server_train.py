@@ -126,7 +126,7 @@ def _current_score(path: Path, sessions: list[SimSession]) -> tuple[dict | None,
         table = bundle["tables"][bundle["default"]]
         q, opts = table_q(table)
     except (ValueError, KeyError, TypeError) as e:
-        return None, f"지금 표와 견주지 못함({e})"
+        return None, f"지금 표와 견줄 수 없음({e})"
     return {"version": bundle.get("version"), **score(sessions, q, table["variant"], float(table["lam"]), opts)}, None
 
 
@@ -148,9 +148,12 @@ def run(sessions_dir: Path, current: Path, out: Path, report: Path, seeds: int =
         rep["version"] = bundle["version"]
         rep["candidate"] = score(sessions, q, variant, lam, opts)
         rep["current"], note = _current_score(current, sessions)
-        rep["accepted"], rep["reason"] = decide(rep["candidate"], rep["current"], len(sessions))
         if note:
-            rep["reason"] += f" ({note})"
+            # 지금 표가 있는데 견줄 수 없으면(대기·예산 칸이 다르거나 파일이 깨짐) 안전장치를 건너뛰지 않고 거절한다.
+            # 조건 없이 통과시키는 것은 지금 표 파일이 아예 없을 때뿐이다.
+            rep["accepted"], rep["reason"] = False, f"{note}라 바꾸지 않음"
+        else:
+            rep["accepted"], rep["reason"] = decide(rep["candidate"], rep["current"], len(sessions))
     rep["seconds"] = round(time.monotonic() - started, 1)
     report.parent.mkdir(parents=True, exist_ok=True)
     report.write_text(json.dumps(rep, ensure_ascii=False, allow_nan=False, indent=1), encoding="utf-8")

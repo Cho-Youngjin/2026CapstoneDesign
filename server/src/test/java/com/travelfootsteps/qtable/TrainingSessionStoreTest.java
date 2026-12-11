@@ -112,6 +112,12 @@ class TrainingSessionStoreTest {
         assertThatThrownBy(() -> store().save(zip(big), "u"))
                 .isInstanceOf(TrainingSessionStore.InvalidSessionException.class).hasMessageContaining("한도");
         assertThat(store().list()).isEmpty();
+
+        Map<String, String> bigUnknown = files("", meta("groundTruth", ID));
+        bigUnknown.put("junk.bin", "0".repeat(2 * 1024 * 1024));
+        assertThatThrownBy(() -> store().save(zip(bigUnknown), "u"))
+                .isInstanceOf(TrainingSessionStore.InvalidSessionException.class).hasMessageContaining("한도");
+        assertThat(store().list()).isEmpty();
     }
 
     @Test

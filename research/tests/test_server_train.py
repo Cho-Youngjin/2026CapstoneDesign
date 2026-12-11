@@ -112,6 +112,26 @@ def test_run은_묶음과_보고서를_쓰고_지금_표와_견준다(tmp_path):
     assert rep2["current"]["walkP95Median"] == pytest.approx(rep2["candidate"]["walkP95Median"])
 
 
+def test_run은_지금_표가_있는데_견줄_수_없으면_거절한다(tmp_path):
+    sessions = tmp_path / "sessions"
+    for h in range(5):
+        _walk_session(sessions, f"20261120-0{h}0000-groundTruth")
+    current = tmp_path / "latest.json"
+    other_grid = {"variant": "fixed", "lam": 1.0, "waitsS": [10, 30, 60, 120, 300, 600],
+                  "budgetsM": [35.0, 50.0, 75.0, None], "actions": [0] * 144, "extra": [], "retry": False}
+    current.write_text(json.dumps({"version": "x", "default": "a", "low": None, "tables": {"a": other_grid}}),
+                       encoding="utf-8")
+    out, report = tmp_path / "c.json", tmp_path / "r.json"
+    st.main(["--sessions", str(sessions), "--current", str(current), "--out", str(out), "--report", str(report),
+             "--seeds", "1", "--epochs", "2"])
+    rep = json.loads(report.read_text(encoding="utf-8"))
+    assert rep["accepted"] is False and "견줄 수 없음" in rep["reason"]
+    current.write_text("{broken", encoding="utf-8")
+    st.main(["--sessions", str(sessions), "--current", str(current), "--out", str(out), "--report", str(report),
+             "--seeds", "1", "--epochs", "2"])
+    assert json.loads(report.read_text(encoding="utf-8"))["accepted"] is False
+
+
 def test_run은_세션이_모자라면_묶음은_쓰지_않고_떨어뜨린다(tmp_path):
     sessions = tmp_path / "sessions"
     _walk_session(sessions, "20261120-000000-groundTruth")
