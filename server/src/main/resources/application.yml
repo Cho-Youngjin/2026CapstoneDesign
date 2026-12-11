@@ -15,12 +15,14 @@ spring:
     open-in-view: false
   flyway:
     enabled: true
-  # 채팅 사진 업로드 한도(Plan D Task 6). 파일 하나 5MB, 요청 전체 6MB(파일 외 부분 여유). 넘으면 413.
-  # 배포 때 앞단 Nginx의 client_max_body_size(기본 1MB)도 6m 이상으로 올려야 한다.
+  # 업로드 한도. 서버 전체에 하나라 가장 큰 것(Q 표 학습용 세션 zip, 2026-12-11)에 맞춘다. 정답 기록은
+  # accel.csv 때문에 압축 전 시간당 약 26MB라, 2~3시간 세션 zip도 들어가게 64MB로 둔다. 넘으면 413.
+  # 채팅 사진의 5MB 한도는 MessageService가 따로 검사한다(Plan D Task 6).
+  # 배포 때 앞단 Nginx의 client_max_body_size(기본 1MB)도 같이 올려야 한다.
   servlet:
     multipart:
-      max-file-size: 5MB
-      max-request-size: 6MB
+      max-file-size: 64MB
+      max-request-size: 65MB
 
 # 채팅 사진을 저장할 디렉터리(LocalDiskChatImageStorage). 배포 때는 VM의 영구 디스크 경로를 넣는다.
 chat:
@@ -69,3 +71,14 @@ logging:
 # `python -m analysis.qlearn --export ... --json-out <파일>`로 만든 파일을 여기에 latest.json으로 복사한다.
 qtable:
   dir: ${QTABLE_DIR:./data/qtables}
+  # 폰이 올린 정답 기록 세션을 푸는 폴더(TrainingSessionStore, 서버 학습 2단계).
+  sessions-dir: ${QTABLE_SESSIONS_DIR:./data/qtables/sessions}
+  # 서버 학습(QTableTrainingService): research의 `python -m analysis.server_train`을 하위 프로세스로 돌린다.
+  # python을 비우면 학습이 꺼져 POST /api/qtables/train이 503이다. 로컬에서는 server/.env에
+  # QTABLE_TRAIN_PYTHON=../research/.venv/Scripts/python.exe 처럼 research 가상환경의 python을 준다.
+  train:
+    python: ${QTABLE_TRAIN_PYTHON:}
+    workdir: ${QTABLE_TRAIN_WORKDIR:../research}
+    # 시연용으로 빨리 돌릴 때만 "--seeds 1 --epochs 20" 처럼 준다. 비우면 고정 표와 같은 설정(씨앗 5, 120바퀴).
+    args: ${QTABLE_TRAIN_ARGS:}
+    timeout-minutes: ${QTABLE_TRAIN_TIMEOUT_MINUTES:30}

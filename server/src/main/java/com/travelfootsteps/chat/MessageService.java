@@ -29,8 +29,8 @@ public class MessageService {
     static final int MAX_PAGE_SIZE = 50;
 
     /**
-     * 사진 한 장의 최대 크기(5MB). application.yml의 multipart 한도(max-file-size)도 같은 값이라 실제 요청은 그쪽에서
-     * 먼저 413으로 막히지만, 한도 설정이 바뀌거나 빠져도 여기서 한 번 더 막는다.
+     * 사진 한 장의 최대 크기(5MB). application.yml의 multipart 한도(max-file-size)는 서버 전체에 하나라 더 큰
+     * Q 표 학습 세션 zip에 맞춰 64MB다(2026-12-11). 그래서 사진 한도는 여기서 막는다(ChatExceptionHandler가 413).
      */
     static final int MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
